@@ -196,8 +196,65 @@ void appcom_sound(int released)
     }
 }
 
+/* The phone app (port 27015) opens the Bluetooth network connection when the
+ * navigation software asks for it with message 47:
+ *   [47, [action]]   0, 1: connect (two variants)   2: disconnect
+ * Read from PhoneApplication.exe. On a unit the phone app was logged receiving
+ * it; the request has not yet been seen to bring the link up by itself. */
+static void tether_send(int action)
+{
+    unsigned v[] = { 0, (unsigned) cfg.appcom_port, 4, 2, 8, 47, 4, 1, 8, (unsigned) action };
+    struct sockaddr_in to;
+    SOCKET s = socket(AF_INET, SOCK_DGRAM, 0);
+    int n;
+    if (s == INVALID_SOCKET) { nlog("tether: no socket (%d)", WSAGetLastError()); return; }
+    memset(&to, 0, sizeof to);
+    to.sin_family = AF_INET; to.sin_addr.s_addr = htonl(INADDR_LOOPBACK); to.sin_port = htons(27015);
+    n = sendto(s, (const char *) v, sizeof v, 0, (struct sockaddr *) &to, sizeof to);
+    nlog("tether: asked the phone app to connect, action %d (%d bytes sent)", action, n);
+    closesocket(s);
+}
+
+/* an address that someone handed out: neither loopback nor self-assigned */
+static int have_address(void)
+{
+    char host[64];
+    struct hostent *he;
+    if (gethostname(host, sizeof host) || !(he = gethostbyname(host))) return 0;
+    for (int i = 0; he->h_addr_list[i]; i++) {
+        const unsigned char *a = (const unsigned char *) he->h_addr_list[i];
+        if (a[0] != 127 && !(a[0] == 169 && a[1] == 254)) return 1;
+    }
+    return 0;
+}
+
+/* Ask for as long as there is no address: the phone may not be in range yet, or
+ * the connection may drop on the way. Action 0 is the one seen to be answered;
+ * every fourth try uses 1. The waits grow to two minutes. */
+static DWORD WINAPI tether(LPVOID arg)
+{
+    int tries = 0, wait = 45, had = 0;
+    (void) arg;
+    Sleep(8000);                        /* let the phone reconnect first */
+    for (;;) {
+        if (have_address()) {
+            if (!had) nlog("tether: the unit has an address");
+            had = 1; tries = 0; wait = 45;
+            Sleep(5000);
+            continue;
+        }
+        if (had) { nlog("tether: the address is gone"); had = 0; }
+        tether_send(tries % 4 == 3);
+        tries++;
+        for (int i = 0; i < wait && !have_address(); i++) Sleep(1000);
+        if (wait < 120) wait += 15;
+    }
+    return 0;
+}
+
 void appcom_init(HWND notify)
 {
     g_notify = notify;
     if (cfg.appcom_port > 0) CloseHandle(CreateThread(NULL, 0, listener, NULL, 0, NULL));
+    if (cfg.tether) CloseHandle(CreateThread(NULL, 0, tether, NULL, 0, NULL));
 }

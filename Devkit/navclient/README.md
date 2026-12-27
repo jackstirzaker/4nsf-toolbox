@@ -267,6 +267,21 @@ What a real unit showed (a 2015 VW up! with an iPhone hotspot):
   - The speed of the serial line to the Bluetooth chip is disputed: read
     as 115200 baud here, reported as 921600 by 4nsf-devkit. Neither
     matches the measured rate, which is a tenth of the lower figure.
+- **Connecting.** Pairing gives calls and music only. The data connection is
+  Bluetooth PAN, and the unit opens it to the phone picked under Navigation,
+  Live, "Use smartphone for Internet". It worked on a second unit with an
+  iPhone and with a Linux laptop sharing its connection (NetworkManager,
+  Bluetooth NAP). With the iPhone it failed repeatedly until the phone was
+  restarted, and again after a restart of the unit, until both were
+  restarted; the cause is not known. An address of `169.254.x.x` means the
+  unit has no connection.
+- **Asking for the connection.** `tether=1` in the ini sends the phone app
+  the request Navigon's Live screen sends (AppCom message 47, `[0]` or
+  `[1]`, to port 27015) and repeats it while the unit has no address. The
+  phone app was logged receiving it and answering Navigon with message 46
+  (`[registered, slot, status, phone name]`; the status values are not
+  decoded). Whether the request alone brings the link up, and the retrying,
+  are untested.
 - **TLS.** A fresh handshake takes 4 to 8 seconds, most of it the download
   of the certificates. Resumed sessions (TLS 1.3 tickets) take under a
   second, so the client keeps connections open and resumes where it can.

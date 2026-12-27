@@ -33,6 +33,7 @@ typedef struct {
     int heading_up, voice, night, precision, mem_tiles, voice_dump, net_debug, net_timeout;
     int audio_claim;            /* priority for announcing our voice to the car radio (AppCom 29); 0: do not */
     int link_window;            /* value for the network adapter's window setting; 0: leave it alone */
+    int tether;                 /* 1: ask the phone app to start Bluetooth tethering (AppCom 47) */
     int link_window_test;       /* 1: measure the download speed with several window values at start */
     char cafile[MAX_PATH];
 } config_t;

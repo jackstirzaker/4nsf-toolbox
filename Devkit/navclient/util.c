@@ -157,6 +157,7 @@ void cfg_load(void)
         else if (!strcmp(line, "voice_dump")) cfg.voice_dump = atoi(v);
         else if (!strcmp(line, "net_debug")) cfg.net_debug = atoi(v);
         else if (!strcmp(line, "audio_claim")) cfg.audio_claim = atoi(v);
+        else if (!strcmp(line, "tether")) cfg.tether = atoi(v);
         else if (!strcmp(line, "link_window")) cfg.link_window = atoi(v);
         else if (!strcmp(line, "link_window_test")) cfg.link_window_test = atoi(v);
         else if (!strcmp(line, "net_timeout")) cfg.net_timeout = atoi(v);
