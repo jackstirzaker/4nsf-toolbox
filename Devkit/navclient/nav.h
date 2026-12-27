@@ -18,6 +18,8 @@ typedef struct {
     char route_url[400];        /* {from} {to} as "lon,lat"; {bearing} optional */
     char geocode_url[400];      /* {q}, optional {lat} {lon} */
     char traffic_url[300];      /* JSON feed of current obstructions (traffic.c); empty: no traffic warnings */
+    char find_file[260];        /* offline search index (.vfind, see mkvfind.py) */
+    char route_file[260];       /* offline road network (.vrt, see mkroute.py), used when no route can be fetched */
     char map_file[260];         /* offline vector map (.vmap, see mkvmap.py); tiles outside it come from tile_url */
     char suggest_url[400];      /* the same, asked while typing; empty: no suggestions */
     char user_agent[96];
@@ -116,6 +118,9 @@ void voice_say_clip(const char *clip);
 
 /* ---- search.c --------------------------------------------------------------- */
 typedef struct { double lat, lon; char name[160]; } place_t;
+int have_address(void);                     /* appcom.c: is there a network address? */
+/* suggestions while typing; like geocode(), from the index on the unit without a link */
+int suggest(const char *query, double near_lat, double near_lon, place_t *out, int max, char *err, int errlen);
 int geocode_at(const char *tmpl, const char *query, double near_lat, double near_lon, place_t *out, int max, char *err, int errlen);
 int geocode(const char *query, double near_lat, double near_lon, place_t *out, int max, char *err, int errlen);
 

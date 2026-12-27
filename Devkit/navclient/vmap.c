@@ -59,6 +59,83 @@ int vmap_place_count(void) { return g_nplaces; }
 const vplace_t *vmap_place(int i) { return &g_places[i]; }
 int vmap_place_zoom(int rank) { return rank <= 1 ? 7 : rank == 2 ? 9 : rank == 3 ? 11 : rank == 4 ? 13 : 15; }
 
+/* street names: their own file handle, so the caller does not wait for a tile being drawn */
+#define NNAMES 12               /* more than one screen needs */
+typedef struct { uint32_t tx, ty; int n, used; unsigned stamp; vlabel_t *v; char *text; } ntile_t;
+static FILE *g_nf;
+static uint32_t g_nx0, g_ny0, g_nw, g_nh, g_nindex;
+static ntile_t g_ncache[NNAMES];
+static unsigned g_nstamp;
+
+static void names_open(const char *path)
+{
+    unsigned char t[28];
+    g_nf = fopen(path, "rb");
+    if (!g_nf) return;
+    if (fseek(g_nf, -28, SEEK_END) != 0 || fread(t, 1, 28, g_nf) != 28 || memcmp(t + 24, "NAM1", 4)) {
+        fclose(g_nf);
+        g_nf = NULL;
+        return;
+    }
+    g_nx0 = rd32(t + 4); g_ny0 = rd32(t + 8); g_nw = rd32(t + 12); g_nh = rd32(t + 16); g_nindex = rd32(t + 20);
+}
+
+static void names_load(ntile_t *c)
+{
+    unsigned char e[8], *packed, *raw;
+    uint32_t off, clen;
+    int len = 0, n = 0, i, used = 0;
+    if (c->tx < g_nx0 || c->ty < g_ny0 || c->tx - g_nx0 >= g_nw || c->ty - g_ny0 >= g_nh) return;
+    if (fseek(g_nf, (long) (g_nindex + ((c->ty - g_ny0) * g_nw + (c->tx - g_nx0)) * 8), SEEK_SET) != 0) return;
+    if (fread(e, 1, 8, g_nf) != 8) return;
+    off = rd32(e); clen = rd32(e + 4);
+    if (!off || !clen || clen > 1024u * 1024) return;
+    packed = malloc(clen);
+    if (!packed) return;
+    if (fseek(g_nf, (long) off, SEEK_SET) != 0 || fread(packed, 1, clen, g_nf) != clen) { free(packed); return; }
+    raw = (unsigned char *) stbi_zlib_decode_malloc((const char *) packed, (int) clen, &len);
+    free(packed);
+    if (!raw) return;
+    for (i = 0; i + 6 <= len && i + 6 + raw[i + 5] <= len; i += 6 + raw[i + 5]) n++;
+    c->v = malloc(n * sizeof *c->v + 1);
+    c->text = malloc(len + 1);
+    if (c->v && c->text) {
+        for (i = 0; c->n < n; i += 6 + raw[i + 5]) {
+            vlabel_t *l = &c->v[c->n++];
+            uint32_t x = raw[i] | (raw[i + 1] << 8), y = raw[i + 2] | (raw[i + 3] << 8);
+            /* a tile is 2^19 of the 2^32 units across the world, a tile unit 2^7 */
+            l->wx = (c->tx << 19) + (x << 7);
+            l->wy = (c->ty << 19) + (y << 7);
+            l->kind = raw[i + 4];
+            l->name = c->text + used;
+            memcpy(c->text + used, raw + i + 6, raw[i + 5]);
+            used += raw[i + 5];
+            c->text[used++] = 0;
+        }
+    }
+    free(raw);
+}
+
+int vmap_names(uint32_t tx, uint32_t ty, const vlabel_t **out)
+{
+    int victim = 0;
+    ntile_t *c;
+    *out = NULL;
+    if (!g_nf) return 0;
+    for (int i = 0; i < NNAMES; i++) {
+        c = &g_ncache[i];
+        if (c->used && c->tx == tx && c->ty == ty) { c->stamp = ++g_nstamp; *out = c->v; return c->n; }
+        if (c->stamp < g_ncache[victim].stamp) victim = i;
+    }
+    c = &g_ncache[victim];
+    free(c->v); free(c->text);
+    memset(c, 0, sizeof *c);
+    c->tx = tx; c->ty = ty; c->used = 1; c->stamp = ++g_nstamp;
+    names_load(c);
+    *out = c->v;
+    return c->n;
+}
+
 int vmap_open(const char *path)
 {
     unsigned char h[12 + NLEVEL * 24 + 12];
@@ -95,6 +172,7 @@ int vmap_open(const char *path)
     g_nlv = NLEVEL;
     LOCK_INIT();
     g_f = f;
+    names_open(path);
     return 1;
 }
 

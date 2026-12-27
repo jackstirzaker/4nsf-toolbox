@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "nav.h"
+#include "offsearch.h"
+
 
 static void expand(char *out, int n, const char *tmpl, const char *q, double lat, double lon)
 {
@@ -37,9 +39,47 @@ static const char *photon_name(jv *props, char *buf, int n)
     return o ? buf : NULL;
 }
 
+static int find_offline(const char *query, double lat, double lon, place_t *out, int max)
+{
+    found_t f[8];
+    DWORD t0 = GetTickCount();
+    int n;
+    if (!cfg.find_file[0]) return 0;
+    n = offsearch(cfg.find_file, query, lat, lon, f, max < 8 ? max : 8);
+    for (int i = 0; i < n; i++) {
+        out[i].lat = f[i].lat; out[i].lon = f[i].lon;
+        snprintf(out[i].name, sizeof out[i].name, "%s", f[i].name);
+    }
+    nlog("offline search: %d found in %lu ms", n, GetTickCount() - t0);
+    return n;
+}
+
+/* the service when there is a link, the index on the unit without one or when the service has nothing */
+static int either(const char *tmpl, const char *query, double lat, double lon, place_t *out, int max, char *err, int errlen)
+{
+    int n;
+    if (cfg.find_file[0] && (!tmpl[0] || !have_address())) {
+        n = find_offline(query, lat, lon, out, max);
+        if (n) err[0] = 0;
+        else snprintf(err, errlen, "Nothing found offline for \"%.60s\"", query);
+        return n;
+    }
+    n = geocode_at(tmpl, query, lat, lon, out, max, err, errlen);
+    if (n < 1) {
+        int k = find_offline(query, lat, lon, out, max);
+        if (k) { err[0] = 0; return k; }
+    }
+    return n;
+}
+
 int geocode(const char *query, double near_lat, double near_lon, place_t *out, int max, char *err, int errlen)
 {
-    return geocode_at(cfg.geocode_url, query, near_lat, near_lon, out, max, err, errlen);
+    return either(cfg.geocode_url, query, near_lat, near_lon, out, max, err, errlen);
+}
+
+int suggest(const char *query, double near_lat, double near_lon, place_t *out, int max, char *err, int errlen)
+{
+    return either(cfg.suggest_url, query, near_lat, near_lon, out, max, err, errlen);
 }
 
 int geocode_at(const char *tmpl, const char *query, double near_lat, double near_lon, place_t *out, int max, char *err, int errlen)

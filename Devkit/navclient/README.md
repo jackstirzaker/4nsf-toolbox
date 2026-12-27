@@ -136,6 +136,41 @@ covered by a host test (`make navclient-test`).
 AppCom message 12 (docs/appcom.md) is accepted as well; receiving it from
 the VW phone application on a real unit is untested.
 
+## Street names on the offline map
+
+`mkvmap.py` stores them with the map; `--names-only` adds them to a map built
+before. They are drawn upright, main roads from zoom 14 and streets from 15.
+Not seen on a unit yet.
+
+## Offline search
+
+```sh
+venv/bin/python navclient/mkvfind.py gb.vmap gb.vfind     # the map must have street names
+```
+
+Copy the file next to the program and set `find_file`. Type a street or town,
+words in any order, each may be only its beginning ("vict rd worc"). There are
+no house numbers or postcodes, and the town shown with a street is the nearest
+one, which is not always the postal town.
+
+## Offline routes (early)
+
+```sh
+venv/bin/python navclient/mkroute.py isle-of-man-latest.osm.pbf iom.vrt    # needs only osmium
+```
+
+Copy the file next to the program and set `route_file` in `navclient.ini`.
+The route is computed on the unit first; `route_url` is asked only when the
+file cannot give one (with it empty, never). It is written in the server's answer format, so guidance
+and voice are the same. `test/offroute_test.c` runs the router on the PC.
+The Isle of Man is 1 MB, and routes there were within a few percent of the
+online router's distance. Not run on a unit yet.
+
+Limits: no turn restrictions, lanes, traffic or address search (choose the
+destination on the map or from the saved places). The whole file is loaded
+and searched for every route, so a large country will not fit; that needs a
+tiled file and a hierarchy of roads.
+
 ## Building an offline map
 
 ```sh

@@ -81,7 +81,10 @@ $(BIN)/sertun.exe: tunnel/sertun.c | $(BIN)
 # bin/NavClient/ is the folder to copy into \My Flash Disk\Apps on the device
 NAV := navclient
 NAV_SRC := $(NAV)/main.c $(NAV)/util.c $(NAV)/net.c $(NAV)/tiles.c $(NAV)/gps.c $(NAV)/voice.c \
-           $(NAV)/search.c $(NAV)/httpd.c $(NAV)/share.c $(NAV)/appcom.c $(NAV)/link.c $(NAV)/vmap.c $(NAV)/places.c $(NAV)/traffic.c $(NAV)/json.c $(NAV)/route.c $(NAV)/guide.c $(NAV)/gfx.c
+           $(NAV)/search.c $(NAV)/httpd.c $(NAV)/share.c $(NAV)/appcom.c $(NAV)/link.c $(NAV)/vmap.c $(NAV)/places.c $(NAV)/traffic.c $(NAV)/json.c $(NAV)/route.c $(NAV)/guide.c $(NAV)/gfx.c $(NAV)/offroute.c $(NAV)/offsearch.c
+# the unit's processor has floating point hardware and Garmin's own programs use
+# it. softfp keeps the calling convention of the toolchain's libraries.
+NAV_FPU := -mfloat-abi=softfp -mfpu=vfp -fno-math-errno
 NAV_OUT := $(BIN)/NavClient
 
 navclient:
@@ -92,8 +95,8 @@ navclient:
 $(NAV_OUT):
 	mkdir -p $(NAV_OUT)
 
-$(NAV_OUT)/navclient.exe: $(NAV_SRC) $(NAV)/nav.h $(NAV)/navcore.h $(NAV)/gfx.h $(BIN)/ca_bundle.c $(MBEDTLS_LIB) | $(NAV_OUT)
-	$(CC) $(CFLAGS) -Wno-format-truncation -Wno-stringop-truncation $(MBEDTLS_CFLAGS) -Ilib/stb $(LDFLAGS) -o $@ $(NAV_SRC) $(BIN)/ca_bundle.c $(MBEDTLS_LIB) -lws2 -liphlpapi
+$(NAV_OUT)/navclient.exe: $(NAV_SRC) $(NAV)/nav.h $(NAV)/navcore.h $(NAV)/gfx.h $(NAV)/offroute.h $(NAV)/offsearch.h $(BIN)/ca_bundle.c $(MBEDTLS_LIB) | $(NAV_OUT)
+	$(CC) $(CFLAGS) -Wno-format-truncation -Wno-stringop-truncation $(MBEDTLS_CFLAGS) $(NAV_FPU) -Ilib/stb $(LDFLAGS) -o $@ $(NAV_SRC) $(BIN)/ca_bundle.c $(MBEDTLS_LIB) -lws2 -liphlpapi
 	$(STRIP) $@
 
 navclient-files: $(NAV_OUT)/voice/arrive.wav | $(NAV_OUT)

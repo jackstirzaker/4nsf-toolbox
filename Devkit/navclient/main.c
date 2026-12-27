@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "offroute.h"
 #include "nav.h"
 #include "gfx.h"
 #include "vmap.h"
@@ -608,29 +609,90 @@ static void pill(int cx, int y, const char *msg, uint16_t bg, COLORREF fg)
 
 /* Place names of the offline map, upright whatever way the map is turned.
  * The list is sorted by importance, so the first that fit win. */
+#define MAX_LABELS 26
+static RECT g_label[MAX_LABELS];       /* names on the map so far in this frame */
+static int g_nlabel;
+
+/* room for a name centred on sx,sy? takes it when there is */
+static int label_box(RECT *r, int sx, int sy, int w, int h)
+{
+    r->left = sx - w / 2; r->top = sy - h / 2; r->right = r->left + w; r->bottom = r->top + h;
+    if (g_nlabel >= MAX_LABELS) return 0;
+    for (int k = 0; k < g_nlabel; k++)
+        if (r->left < g_label[k].right + 8 && r->right > g_label[k].left - 8 &&
+            r->top < g_label[k].bottom + 4 && r->bottom > g_label[k].top - 4) return 0;
+    g_label[g_nlabel++] = *r;
+    return 1;
+}
+
+static void halo_text(const RECT *r, HFONT f, COLORREF ink, COLORREF halo, const char *s)
+{
+    int w = r->right - r->left, h = r->bottom - r->top;
+    for (int d = 0; d < 4; d++)
+        text(r->left + (d == 0) - (d == 1), r->top + (d == 2) - (d == 3), w, h, f, halo, s, DT_CENTER | DT_VCENTER);
+    text(r->left, r->top, w, h, f, ink, s, DT_CENTER | DT_VCENTER);
+}
+
+/* Street names, upright: the bigger roads first, then the ones nearest the car
+ * (or the middle of the screen), each name once. */
+static void draw_streets(void)
+{
+    struct { const vlabel_t *l; int sx, sy, score; } c[64];
+    const char *done[12];
+    int nc = 0, nd = 0, worst = 0, min_kind;
+    COLORREF ink = g_night ? rgb(196, 204, 218) : rgb(60, 62, 70), halo = g_night ? rgb(16, 20, 26) : rgb(255, 255, 255);
+    uint32_t cx = v_wx >> 17, cy = v_wy >> 17;          /* the zoom 13 tile in view, of 2^30 units */
+    if (v_zoom < 14) return;
+    min_kind = v_zoom >= 17 ? 20 : v_zoom == 16 ? 21 : v_zoom == 15 ? 21 : 23;
+    for (int dy = -1; dy <= 1; dy++)
+        for (int dx = -1; dx <= 1; dx++) {
+            const vlabel_t *v;
+            int n = vmap_names(cx + dx, cy + dy, &v);
+            for (int i = 0; i < n; i++) {
+                int sx, sy, score, at;
+                if (v[i].kind < min_kind) continue;
+                w2s(v[i].wx >> 2, v[i].wy >> 2, &sx, &sy);
+                if (sx < 40 || sy < 12 || sx > W - 40 || sy > H - 12) continue;
+                score = abs(sx - g_ax) + abs(sy - g_ay) - (v[i].kind >= 22 ? 120 : 0);
+                if (nc < 64) at = nc++;
+                else if (score < c[worst].score) at = worst;
+                else continue;
+                c[at].l = &v[i]; c[at].sx = sx; c[at].sy = sy; c[at].score = score;
+                if (nc == 64)
+                    for (int k = worst = 0; k < nc; k++)
+                        if (c[k].score > c[worst].score) worst = k;
+            }
+        }
+    while (nc && nd < 12) {
+        int best = 0, seen = 0;
+        RECT r;
+        for (int k = 1; k < nc; k++)
+            if (c[k].score < c[best].score) best = k;
+        for (int k = 0; k < nd && !seen; k++) seen = !strcmp(done[k], c[best].l->name);
+        if (!seen && label_box(&r, c[best].sx, c[best].sy, text_w(f_small, c[best].l->name) + 6, 18)) {
+            halo_text(&r, f_small, ink, halo, c[best].l->name);
+            done[nd++] = c[best].l->name;
+        }
+        c[best] = c[--nc];
+    }
+}
+
 static void draw_places(void)
 {
-    RECT used[14];
     int nused = 0, n = vmap_place_count();
     COLORREF ink = g_night ? rgb(214, 220, 230) : rgb(40, 44, 52), halo = g_night ? rgb(16, 20, 26) : rgb(250, 248, 244);
     for (int i = 0; i < n && nused < 14; i++) {
         const vplace_t *p = vmap_place(i);
         HFONT f = p->rank <= 2 ? f_med : f_small;
-        int sx, sy, w, h = p->rank <= 2 ? 22 : 18, hit = 0;
+        int sx, sy, h = p->rank <= 2 ? 22 : 18;
         RECT r;
         if (v_zoom < vmap_place_zoom(p->rank)) break;               /* the ranks after this one need more zoom still */
         if (p->rank <= 1 && v_zoom >= 14) continue;                 /* inside the city its name is no help */
         w2s(p->wx >> 2, p->wy >> 2, &sx, &sy);
         if (sx < 30 || sy < 10 || sx > W - 30 || sy > H - 10) continue;
-        w = text_w(f, p->name) + 6;
-        r.left = sx - w / 2; r.top = sy - h / 2; r.right = r.left + w; r.bottom = r.top + h;
-        for (int k = 0; k < nused && !hit; k++)
-            hit = r.left < used[k].right + 8 && r.right > used[k].left - 8 && r.top < used[k].bottom + 4 && r.bottom > used[k].top - 4;
-        if (hit) continue;
-        used[nused++] = r;
-        for (int d = 0; d < 4; d++)
-            text(r.left + (d == 0) - (d == 1), r.top + (d == 2) - (d == 3), w, h, f, halo, p->name, DT_CENTER | DT_VCENTER);
-        text(r.left, r.top, w, h, f, ink, p->name, DT_CENTER | DT_VCENTER);
+        if (!label_box(&r, sx, sy, text_w(f, p->name) + 6, h)) continue;
+        nused++;
+        halo_text(&r, f, ink, halo, p->name);
     }
 }
 
@@ -640,8 +702,10 @@ static void draw_map_screen(void)
     int sx, sy;
     set_view_frame();
     draw_map();
+    g_nlabel = 0;
     if (vmap_loaded()) draw_places();
     draw_route();
+    if (vmap_loaded()) draw_streets();                              /* over the route: it is the road you are on */
     if (g_route) dot(g_route->wx[g_route->npts - 1], g_route->wy[g_route->npts - 1], 8, gfx_rgb(226, 44, 44), C_WHITE);
     if (g_guiding && g_guide.next >= 0) {
         const step_t *n = &g_route->steps[g_guide.next];
@@ -808,7 +872,7 @@ static void draw_keys(void)
     for (int i = 0; i < 2; i++) {
         if (i < g_nsugg) button(K_SUGG + i, 4, 36 + i * 33, W - 8, 31, g_sugg[i].name, f_small, 1);
         else if (i == 0) text(14, 36, W - 28, 31, f_small, rgb(120, 126, 136),
-                              !cfg.suggest_url[0] ? "" : g_sugg_busy ? "Searching..." : wcslen(g_text) < 3 ? "Type a street and a town, in any order" : "",
+                              !cfg.suggest_url[0] && !cfg.find_file[0] ? "" : g_sugg_busy ? "Searching..." : wcslen(g_text) < 3 ? "Type a street and a town, in any order" : "",
                               DT_VCENTER);
     }
     for (int r = 0; r < 3; r++) {
@@ -895,6 +959,26 @@ static void expand_route_url(char *out, int n, const rreq_t *q)
         sprintf(out + o, "%cbearings=%d,60;", strchr(out, '?') ? '&' : '?', (int) q->heading % 360);
 }
 
+/* a route from the road file on the unit; 0 when it cannot give one */
+static int route_offline(const rreq_t *q, rres_t *res)
+{
+    char err[128] = "", *json;
+    DWORD t0 = GetTickCount();
+    if (!cfg.route_file[0]) return 0;
+    json = offroute_json(cfg.route_file, q->flat, q->flon, q->speed > 5.0f ? q->heading : -1, q->d.lat, q->d.lon, err, sizeof err);
+    if (json) {
+        nlog("offline route: %s", err);                        /* where the time went */
+        res->r = route_parse(json, 6, err, sizeof err);
+    }
+    free(json);
+    if (!res->r) { nlog("offline route: %s", err); return 0; }
+    strncpy(res->r->dname, q->d.name, sizeof res->r->dname - 1);
+    res->err[0] = 0;
+    nlog("offline route: %d points, %d steps, %.1f km in %lu ms", res->r->npts, res->r->nsteps, res->r->dist / 1000,
+         GetTickCount() - t0);
+    return 1;
+}
+
 static DWORD WINAPI route_thread(LPVOID arg)
 {
     rreq_t *q = arg;
@@ -916,6 +1000,10 @@ static DWORD WINAPI route_thread(LPVOID arg)
         }
         nlog("geocode: '%s' -> %.5f, %.5f (%s) in %lu ms", q->d.query, pl.lat, pl.lon, pl.name, GetTickCount() - t0);
     }
+    /* the unit's own roads first: a link that looks up but carries nothing takes
+     * 20 s to fail. The service is for trips the road file does not cover. */
+    if (route_offline(q, res)) goto done;
+    if (!cfg.route_url[0]) { snprintf(res->err, sizeof res->err, "No offline route there"); goto done; }
     expand_route_url(url, sizeof url, q);
     if (http_get(url, &resp) != 0) { snprintf(res->err, sizeof res->err, "No data connection"); goto done; }
     nlog("route: HTTP %d, %d bytes in %lu ms", resp.status, resp.len, GetTickCount() - t0);
@@ -1012,7 +1100,7 @@ static DWORD WINAPI suggest_thread(LPVOID arg)
     place_t *pl = calloc(3, sizeof *pl);
     int n;
     InterlockedIncrement(&net_urgent);
-    n = geocode_at(cfg.suggest_url, q, p_lat, p_lon, pl, 2, err, sizeof err);
+    n = suggest(q, p_lat, p_lon, pl, 2, err, sizeof err);
     InterlockedDecrement(&net_urgent);
     if (n < 0) n = 0;
     strncpy(pl[2].name, q, sizeof pl[2].name - 1);          /* what was asked, to spot a stale answer */
@@ -1024,7 +1112,7 @@ static DWORD WINAPI suggest_thread(LPVOID arg)
 /* the text changed: ask again once the typing pauses */
 static void sugg_touch(void)
 {
-    if (!cfg.suggest_url[0]) return;
+    if (!cfg.suggest_url[0] && !cfg.find_file[0]) return;
     if (wcslen(g_text) < 3) { g_nsugg = 0; KillTimer(g_wnd, 2); return; }
     SetTimer(g_wnd, 2, 600, NULL);
 }

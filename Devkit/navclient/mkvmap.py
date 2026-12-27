@@ -27,6 +27,12 @@ place count. An index is width * height pairs of u32 offset, u32 length
 times 2^32), u8 rank, u8 name length, name in UTF-8; ranks 1 city, 2 town,
 3 village, 4 suburb, 5 hamlet or neighbourhood.
 
+Street names follow as a section of their own at the end of the file, so that
+they can be added to a finished map (--names-only). For each zoom 13 tile a
+zlib stream of records: u16 x, u16 y (tile units), u8 kind, u8 length, the name
+(or road number) in UTF-8. The last 28 bytes of the file are u32 section start,
+x0, y0, width, height, index offset and "NAM1".
+
 Map data (c) OpenStreetMap contributors, ODbL.
 """
 import argparse
@@ -55,7 +61,7 @@ SKIP_SERVICE = {"parking_aisle", "driveway", "drive-through", "emergency_access"
 PLACES = {"city": 1, "town": 2, "village": 3, "suburb": 4, "quarter": 4, "hamlet": 5, "neighbourhood": 5}
 
 FILTER = [
-    "w/highway=" + ",".join(ROADS),
+    "w/highway=" + ",".join(ROADS) + ",pedestrian",     # pedestrian streets: names only
     "nwr/natural=water,wood", "nwr/landuse=forest,residential,industrial,commercial,retail",
     "nwr/leisure=park", "w/waterway=river,canal", "w/railway=rail",
     "n/place=" + ",".join(PLACES),
@@ -65,7 +71,7 @@ EXPORT = {
     "linear_tags": ["highway", "waterway", "railway"],
     "area_tags": ["natural=water", "natural=wood", "landuse", "leisure=park"],
     "include_tags": ["highway", "natural", "landuse", "leisure", "waterway", "railway", "place", "name",
-                     "population", "service"],
+                     "population", "service", "ref"],
 }
 
 # per level: line tolerance, area tolerance (units), smallest area kept (square units) per kind
@@ -74,6 +80,8 @@ MIN_AREA = {0: {5: 60, 3: 120, 1: 120}, 1: {5: 40, 3: 80, 4: 200, 1: 80, 2: 200}
             2: {5: 400, 3: 2000, 4: 2000, 1: 2000, 2: 2000}}
 LINE_BUFFER = 96                    # units past the tile edge that lines keep: the widest road, at the deepest zoom
 AREA_BUFFER = 8
+NAME_EVERY = 512                    # units between the label positions along a road
+NAME_APART = 400                    # the same name is not repeated closer than this
 
 
 def world(coords):
@@ -114,6 +122,7 @@ class Builder:
     def __init__(self):
         self.tiles = [dict(), dict(), dict()]
         self.places = []
+        self.names = {}                     # (tx, ty) -> {name: [(x, y, kind)]}
         self.count = [0, 0, 0]
         self.points = [0, 0, 0]
 
@@ -148,6 +157,56 @@ class Builder:
                 for part in shapely.get_parts(c):
                     if part.geom_type == "LineString":
                         self.put(level, tx, ty, kind, shapely.get_coordinates(part) - (ox, oy), 2)
+
+    def name(self, kind, label, xy):
+        """label positions along a road; xy: world fractions"""
+        pts = xy * ((1 << LEVELS[2]) * UNITS)
+        seg = np.hypot(*np.diff(pts, axis=0).T)
+        cum = np.concatenate([[0.0], np.cumsum(seg)])
+        total = cum[-1]
+        if total <= 0:
+            return
+        k = max(1, int(total // NAME_EVERY))
+        at = (np.arange(k) + 0.5) * (total / k)
+        for x, y in zip(np.interp(at, cum, pts[:, 0]), np.interp(at, cum, pts[:, 1])):
+            tx, ty = int(x // UNITS), int(y // UNITS)
+            x, y = int(x - tx * UNITS), int(y - ty * UNITS)
+            seen = self.names.setdefault((tx, ty), {}).setdefault(label, [])
+            if all(abs(x - a) + abs(y - b) >= NAME_APART for a, b, _ in seen):
+                seen.append((x, y, kind))
+
+    def write_names(self, path):
+        """append (or replace) the name section of a finished map"""
+        with open(path, "r+b") as f:
+            if f.read(4) != b"VMP1":
+                sys.exit(path + " is not a .vmap file")
+            f.seek(-28, os.SEEK_END)
+            tail = f.read(28)
+            if tail[24:] == b"NAM1":
+                f.truncate(struct.unpack_from("<I", tail)[0])
+            f.seek(0, os.SEEK_END)
+            start = f.tell()
+            if not self.names:
+                return
+            x0, y0 = min(k[0] for k in self.names), min(k[1] for k in self.names)
+            w = max(k[0] for k in self.names) - x0 + 1
+            h = max(k[1] for k in self.names) - y0 + 1
+            idx = bytearray(w * h * 8)
+            count = 0
+            for (tx, ty), labels in sorted(self.names.items()):
+                raw = bytearray()
+                for label, spots in labels.items():
+                    b = label.encode("utf-8")[:60].decode("utf-8", "ignore").encode("utf-8")
+                    for x, y, kind in spots:
+                        raw += struct.pack("<HHBB", x, y, kind, len(b)) + b
+                        count += 1
+                blob = zlib.compress(bytes(raw), 9)
+                struct.pack_into("<II", idx, ((ty - y0) * w + (tx - x0)) * 8, f.tell(), len(blob))
+                f.write(blob)
+            index_at = f.tell()
+            f.write(idx)
+            f.write(struct.pack("<IIIIII", start, x0, y0, w, h, index_at) + b"NAM1")
+            print("%d street name positions, %.1f MB" % (count, (f.tell() - start) / 1e6))
 
     def area(self, level, kind, poly):
         """poly: a polygon or multipolygon in world fractions"""
@@ -209,11 +268,17 @@ class Builder:
                 if p.get("service") in ("yard", "siding", "spur", "crossover"):
                     return
                 kind, first = 11, 1
+            elif hw == "pedestrian" and p.get("name"):
+                self.name(ROADS["residential"][0], str(p["name"]), world(g["coordinates"]))
+                return
             else:
                 return
             xy = world(g["coordinates"])
             for level in range(first, 3):
                 self.line(level, kind, xy)
+            label = p.get("name") or p.get("ref")
+            if label and hw in ROADS and not hw.endswith("_link"):
+                self.name(kind, str(label), xy)
             return
         if t in ("Polygon", "MultiPolygon"):
             if p.get("natural") == "water":
@@ -296,15 +361,18 @@ def main():
     ap.add_argument("output", help="the map file to write (.vmap)")
     ap.add_argument("--work", help="folder for intermediate files (default: next to the output)")
     ap.add_argument("--limit", type=int, default=0, help="stop after this many features (for a quick test)")
+    ap.add_argument("--names-only", action="store_true", help="add street names to a map built before")
     a = ap.parse_args()
     work = a.work or os.path.dirname(os.path.abspath(a.output))
     filtered = os.path.join(work, "vmap-filtered.osm.pbf")
     seq = os.path.join(work, "vmap-features.geojsonseq")
     cfg = os.path.join(work, "vmap-export.json")
     t0 = time.time()
+    if a.names_only:
+        seq = os.path.join(work, "vmap-roads.geojsonseq")
     if not os.path.exists(seq) or os.path.getmtime(seq) < os.path.getmtime(a.extract):
         print("filtering the extract ...")
-        subprocess.run(["osmium", "tags-filter", "--overwrite", "-o", filtered, a.extract] + FILTER, check=True)
+        subprocess.run(["osmium", "tags-filter", "--overwrite", "-o", filtered, a.extract] + (FILTER[:1] if a.names_only else FILTER), check=True)
         with open(cfg, "w") as f:
             json.dump(EXPORT, f)
         print("assembling geometries ...")
@@ -326,7 +394,9 @@ def main():
                 print("%8d features read, %.0f s" % (n, time.time() - t0))
             if a.limit and n >= a.limit:
                 break
-    b.write(a.output)
+    if not a.names_only:
+        b.write(a.output)
+    b.write_names(a.output)
     print("done in %.0f s" % (time.time() - t0))
 
 

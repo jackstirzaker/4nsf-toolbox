@@ -216,7 +216,7 @@ static void tether_send(int action)
 }
 
 /* an address that someone handed out: neither loopback nor self-assigned */
-static int have_address(void)
+int have_address(void)
 {
     char host[64];
     struct hostent *he;

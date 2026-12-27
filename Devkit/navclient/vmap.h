@@ -26,4 +26,11 @@ const vplace_t *vmap_place(int i);
 /* the zoom level from which a place of this rank is worth showing */
 int vmap_place_zoom(int rank);
 
+/* street names, if the file has them: one list per zoom 13 tile. wx, wy as for
+ * places; kind is the road class (20 service road ... 26 motorway). The list
+ * stays valid until a later call; call from one thread only. */
+typedef struct { uint32_t wx, wy; int kind; const char *name; } vlabel_t;
+#define VMAP_NAME_ZOOM 13
+int vmap_names(uint32_t tx, uint32_t ty, const vlabel_t **out);
+
 #endif
