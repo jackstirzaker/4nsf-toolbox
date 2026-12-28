@@ -1066,6 +1066,7 @@ static void on_route(int id, rres_t *res)
         g_guiding = 1; g_arrived_at = 0;
         v_follow = 1; v_userzoom = 0; g_pin = 0;
         g_screen = SCR_MAP;
+        traffic_route(g_route);
         g_njams = traffic_on_route(g_route, g_jams, 6);
         traffic_active = 1;
         traffic_refresh();
@@ -1167,9 +1168,18 @@ static void on_gps(void)
     p_lat = g_gps.lat; p_lon = g_gps.lon; p_heading = g_gps.heading;
     world_from_ll(p_lat, p_lon, &p_wx, &p_wy);
     if (++g_gps_count == 2) update_night();
+    {   /* remember it: at the first fix, then at most each half minute while moving (power can go at any time) */
+        static DWORD when;
+        static double lat, lon;
+        if (!when || (GetTickCount() - when > 30000 && dist_m(lat, lon, p_lat, p_lon) > 50)) {
+            lat = p_lat; lon = p_lon; when = GetTickCount() | 1;
+            last_store(lat, lon);
+        }
+    }
     if (g_guiding && g_route) {
         utter_t u;
         int fl = guide_update(&g_guide, p_lat, p_lon, g_gps.speed, &u);
+        traffic_progress = (LONG) g_guide.snap.progress;
         if (fl & G_SPEAK) { g_last_utter = u; voice_say(&u); }
         if ((fl & G_OFFROUTE) && !g_req_busy && GetTickCount() - g_last_reroute > 8000) {
             nlog("off route by %.0f m, recalculating", g_guide.snap.lateral);
@@ -1494,6 +1504,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmdline, int show)
 
     cfg_load();
     saved_load();
+    last_load();
     nlog("navclient " NAV_VERSION " starting");
     W = GetSystemMetrics(SM_CXSCREEN); H = GetSystemMetrics(SM_CYSCREEN);
     if (W > 800 || W < 240) { W = 480; H = 272; }

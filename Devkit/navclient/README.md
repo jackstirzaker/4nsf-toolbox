@@ -136,11 +136,23 @@ covered by a host test (`make navclient-test`).
 AppCom message 12 (docs/appcom.md) is accepted as well; receiving it from
 the VW phone application on a real unit is untested.
 
+## Traffic from TomTom
+
+Set `traffic_url` to
+`https://api.tomtom.com/traffic/services/5/incidentDetails?key=KEY` (key from
+my.tomtom.com). Jams, accidents and closures in a box around the route are
+asked for when guidance starts and every ten minutes, and those on the route,
+in the direction driven, are shown. The route is not changed. Matching was
+tested on a PC with live data; on a unit only the request has been seen.
+`test/tomtom_test.c` runs the matching.
+
+The map starts where the car last was (`last.txt`), before there is a fix.
+
 ## Street names on the offline map
 
 `mkvmap.py` stores them with the map; `--names-only` adds them to a map built
 before. They are drawn upright, main roads from zoom 14 and streets from 15.
-Not seen on a unit yet.
+Seen working on one unit; readability while driving is still to be judged.
 
 ## Offline search
 
@@ -164,7 +176,8 @@ The route is computed on the unit first; `route_url` is asked only when the
 file cannot give one (with it empty, never). It is written in the server's answer format, so guidance
 and voice are the same. `test/offroute_test.c` runs the router on the PC.
 The Isle of Man is 1 MB, and routes there were within a few percent of the
-online router's distance. Not run on a unit yet.
+online router's distance. On a unit, a 15 km route from a 10 MB file (a county)
+takes 2.5 s.
 
 Limits: no turn restrictions, lanes, traffic or address search (choose the
 destination on the map or from the saved places). The whole file is loaded
@@ -201,7 +214,7 @@ Not in the offline map yet: street names, a filled sea, road numbers.
 |---|---|---|
 | Routes | public OSRM demo server | no traffic, no guarantee |
 | Search and suggestions | Photon (komoot's public server) | Nominatim also works for search, without suggestions |
-| Traffic | Rijkswaterstaat feed | Netherlands only; empty `traffic_url` switches it off |
+| Traffic | Rijkswaterstaat feed (Netherlands), or TomTom with a key | empty `traffic_url` switches it off |
 | Raster tiles | Humanitarian OpenStreetMap style | used only outside the offline map |
 
 The keyless services are run for light, personal use: their usage policies

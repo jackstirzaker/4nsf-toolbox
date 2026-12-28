@@ -8,13 +8,18 @@
  * delay in minutes and a length in metres. It is fetched when guidance
  * starts and every ten minutes while it lasts; about 30 KB each time.
  *
+ * With an api.tomtom.com address in traffic_url, TomTom's incidents are read
+ * instead (tomtom.c): those in a box around the route ahead.
+ *
  * The router knows nothing of this: the warning informs the driver, it does
  * not change the route.
  */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "nav.h"
+#include "tomtom.h"
 
 #define REFRESH_MS (10 * 60 * 1000)
 
@@ -42,6 +47,97 @@ static const char *english(const char *title, int type)
     for (unsigned i = 0; i < sizeof map / sizeof map[0]; i++)
         if (!strcmp(title, map[i][0])) return map[i][1];
     return title[0] ? title : type == 4 ? "traffic jam" : "obstruction";
+}
+
+/* ---- TomTom ------------------------------------------------------------------ */
+#define TT_MAX 300
+#define ROUTE_PTS 400
+#define BOX_MAX_KM2 9500.0                  /* the service takes 10 000 */
+
+volatile LONG traffic_progress;
+static tt_t g_tt[TT_MAX];
+static int g_ntt;
+static struct { float lat, lon, cum; } g_way[ROUTE_PTS];        /* the route, thinned */
+static int g_nway;
+typedef struct { double x0, y0, x1, y1; float to; } box_t;     /* to: how far along the route it reaches */
+static box_t g_box;
+
+static int is_tomtom(void) { return strstr(cfg.traffic_url, "api.tomtom.com/") != NULL; }
+
+static double km2(const box_t *b)
+{
+    return (b->y1 - b->y0) * 111.32 * (b->x1 - b->x0) * 111.32 * cos((b->y0 + b->y1) * 3.14159265 / 360);
+}
+
+/* around the route from a little behind the car, as far as one request reaches; lock held */
+static int box_ahead(float progress, box_t *out)
+{
+    box_t b = { 180, 90, -180, -90, 0 };
+    for (int i = 0; i < g_nway; i++) {
+        box_t t = b;
+        if (i + 1 < g_nway && g_way[i + 1].cum < progress - 500) continue;
+        if (g_way[i].lon - 0.01 < t.x0) t.x0 = g_way[i].lon - 0.01;
+        if (g_way[i].lat - 0.006 < t.y0) t.y0 = g_way[i].lat - 0.006;
+        if (g_way[i].lon + 0.01 > t.x1) t.x1 = g_way[i].lon + 0.01;
+        if (g_way[i].lat + 0.006 > t.y1) t.y1 = g_way[i].lat + 0.006;
+        if (km2(&t) > BOX_MAX_KM2) break;
+        t.to = g_way[i].cum;
+        b = t;
+    }
+    *out = b;
+    return b.x1 > b.x0;
+}
+
+void traffic_route(const route_t *r)
+{
+    box_t need;
+    int step;
+    if (!r || r->npts < 2) return;
+    EnterCriticalSection(&g_lock);
+    step = (r->npts + ROUTE_PTS - 2) / (ROUTE_PTS - 1);
+    if (step < 1) step = 1;
+    g_nway = 0;
+    for (int i = 0; g_nway < ROUTE_PTS; i += step) {
+        int k = i < r->npts ? i : r->npts - 1;
+        g_way[g_nway].lat = (float) r->lat[k]; g_way[g_nway].lon = (float) r->lon[k]; g_way[g_nway].cum = r->cum[k];
+        g_nway++;
+        if (k == r->npts - 1) break;
+    }
+    traffic_progress = 0;
+    /* a new way through ground not asked about yet: ask again */
+    if (is_tomtom() && box_ahead(0, &need) &&
+        (need.x0 < g_box.x0 || need.y0 < g_box.y0 || need.x1 > g_box.x1 || need.y1 > g_box.y1)) g_fetched = 0;
+    LeaveCriticalSection(&g_lock);
+}
+
+static void fetch_tomtom(void)
+{
+    static tt_t found[TT_MAX];
+    char url[900];
+    http_resp_t r;
+    box_t b;
+    int n, ok;
+    DWORD t0 = GetTickCount();
+    EnterCriticalSection(&g_lock);
+    ok = box_ahead((float) traffic_progress, &b);
+    LeaveCriticalSection(&g_lock);
+    if (!ok) return;
+    snprintf(url, sizeof url, "%s&bbox=%.4f,%.4f,%.4f,%.4f&language=en-GB&timeValidityFilter=present&categoryFilter=1,3,6,8,11,14"
+             "&fields=%%7Bincidents%%7Bgeometry%%7Btype,coordinates%%7D,properties%%7BiconCategory,delay,length,from,to,roadNumbers%%7D%%7D%%7D",
+             cfg.traffic_url, b.x0, b.y0, b.x1, b.y1);
+    if (http_get(url, &r) != 0) { nlog("traffic: no answer"); return; }
+    if (r.status != 200 || !r.body) { nlog("traffic: the service answered %d", r.status); free(r.body); return; }
+    n = tt_parse(r.body, found, TT_MAX);
+    if (n < 0) { nlog("traffic: answer not understood"); free(r.body); return; }
+    nlog("traffic: %d incidents around the route, %d bytes in %lu ms", n, r.len, GetTickCount() - t0);
+    free(r.body);
+    EnterCriticalSection(&g_lock);
+    memcpy(g_tt, found, (size_t) n * sizeof found[0]);
+    g_ntt = n;
+    g_box = b;
+    g_fetched = GetTickCount() | 1;
+    LeaveCriticalSection(&g_lock);
+    PostMessageW(g_notify, WM_APP_TRAFFIC, 0, 0);
 }
 
 static void fetch(void)
@@ -94,9 +190,11 @@ static DWORD WINAPI worker(LPVOID arg)
     for (;;) {
         WaitForSingleObject(g_wake, 15000);
         if (!traffic_active || !cfg.traffic_url[0]) continue;
-        if (g_fetched && GetTickCount() - g_fetched < REFRESH_MS) continue;
+        if (g_fetched && GetTickCount() - g_fetched < REFRESH_MS &&
+            /* or the car is nearing the end of what was asked about */
+            !(is_tomtom() && g_nway && g_box.to < g_way[g_nway - 1].cum - 100 && traffic_progress > g_box.to - 3000)) continue;
         if (net_urgent > 0) continue;               /* a route or a search goes first */
-        fetch();
+        if (is_tomtom()) fetch_tomtom(); else fetch();
         if (!g_fetched) Sleep(45000);               /* nothing yet: not every 15 s on a dead link */
     }
     return 0;
@@ -143,6 +241,11 @@ int traffic_on_route(const route_t *r, jam_t *out, int max)
     int n = 0;
     if (!r) return 0;
     EnterCriticalSection(&g_lock);
+    if (is_tomtom()) {
+        n = tt_on_route(r, g_tt, g_ntt, out, max);
+        LeaveCriticalSection(&g_lock);
+        return n;
+    }
     for (int i = 0; i < g_nall; i++) {
         snap_t s;
         jam_t j = g_all[i];

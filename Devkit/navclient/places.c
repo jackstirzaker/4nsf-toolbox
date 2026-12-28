@@ -31,6 +31,35 @@ static FILE *open_file(const wchar_t *mode)
     return _wfopen(path, mode);
 }
 
+/* Where the car was: the map starts there, not at "home", until the GPS has a
+ * fix. A file of its own, so that writing it often cannot damage saved.txt. */
+static FILE *open_last(const wchar_t *mode)
+{
+    wchar_t path[MAX_PATH];
+    wsprintfW(path, L"%slast.txt", cfg.dir);
+    return _wfopen(path, mode);
+}
+
+void last_load(void)
+{
+    double lat, lon;
+    FILE *f = open_last(L"r");
+    if (!f) return;
+    if (fscanf(f, "%lf,%lf", &lat, &lon) == 2 && lat > -85 && lat < 85 && lon >= -180 && lon <= 180) {
+        cfg.home_lat = lat;
+        cfg.home_lon = lon;
+    }
+    fclose(f);
+}
+
+void last_store(double lat, double lon)
+{
+    FILE *f = open_last(L"w");
+    if (!f) return;
+    fprintf(f, "%.5f,%.5f\n", lat, lon);
+    fclose(f);
+}
+
 void saved_load(void)
 {
     char line[400];

@@ -89,23 +89,19 @@ void gps_feed_position(double lat, double lon);     /* from Navigon over AppCom 
 void gps_feed_speed(int kmh, int limit);
 
 /* ---- traffic.c -------------------------------------------------------------- */
-typedef struct {
-    int type;                   /* the feed's own: 4 jam, 5 incident, 7 closure */
-    char road[12], what[48], where[120];
-    double lat, lon;
-    int delay_min, length_m;
-    float progress;             /* metres along the route to the head of the queue, once matched to a route */
-    float from;                 /* metres along the route to its tail */
-} jam_t;
 extern volatile LONG traffic_active;
 void traffic_init(HWND notify);
 void traffic_refresh(void);
+void traffic_route(const route_t *r);       /* the route being driven: TomTom is asked about its surroundings */
+extern volatile LONG traffic_progress;      /* metres along it */
 int traffic_on_route(const route_t *r, jam_t *out, int max);
 
 /* ---- places.c --------------------------------------------------------------- */
 typedef struct { int fav; double lat, lon; char name[96]; } saved_t;
 void saved_load(void);                          /* also restores the voice switch */
 void saved_store(void);
+void last_load(void);                           /* last position into cfg.home_lat / home_lon */
+void last_store(double lat, double lon);
 int saved_count(void);                          /* favourites first, then recent places, newest first */
 const saved_t *saved_get(int i);
 void saved_visit(double lat, double lon, const char *name);

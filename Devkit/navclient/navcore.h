@@ -74,6 +74,16 @@ typedef struct {
 } snap_t;
 void route_snap(const route_t *r, double lat, double lon, snap_t *s);
 
+/* ---- a traffic obstruction (traffic.c, tomtom.c) ----------------------------- */
+typedef struct {
+    int type;                   /* the feed's own: 4 jam, 5 incident, 7 closure */
+    char road[12], what[48], where[120];
+    double lat, lon;
+    int delay_min, length_m;
+    float progress;             /* metres along the route to the head of the queue, once matched to a route */
+    float from;                 /* metres along the route to its tail */
+} jam_t;
+
 /* ---- guide.c ---------------------------------------------------------------- */
 #define MAX_CLIPS 12
 typedef struct {
