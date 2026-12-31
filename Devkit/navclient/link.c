@@ -306,8 +306,47 @@ static DWORD WINAPI window_test(LPVOID arg)
     return 0;
 }
 
+/* iOS switches its hotspot off when nothing is asked of it for a few minutes.
+ * keepalive=N sends a very small request every N seconds: to the page Apple's
+ * own devices use to see whether there is internet, which says nothing about
+ * us. Only the changes are logged. */
+static DWORD WINAPI keepalive(LPVOID arg)
+{
+    static const char req[] = "GET /hotspot-detect.html HTTP/1.1\r\nHost: captive.apple.com\r\nConnection: close\r\n\r\n";
+    int state = -1;
+    (void) arg;
+    for (;;) {
+        struct hostent *he;
+        SOCKET s;
+        int ok = 0;
+        Sleep((DWORD) cfg.keepalive * 1000);
+        if (net_urgent > 0 || !have_address()) continue;        /* busy already, or nothing to keep */
+        he = gethostbyname("captive.apple.com");
+        if (he && (s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)) != INVALID_SOCKET) {
+            struct sockaddr_in to;
+            memset(&to, 0, sizeof to);
+            to.sin_family = AF_INET;
+            to.sin_port = htons(80);
+            memcpy(&to.sin_addr, he->h_addr_list[0], sizeof to.sin_addr);
+            if (connect(s, (struct sockaddr *) &to, sizeof to) == 0 && send(s, req, sizeof req - 1, 0) > 0) {
+                fd_set r;
+                struct timeval tv = { 15, 0 };
+                char buf[512];
+                FD_ZERO(&r);
+                FD_SET(s, &r);
+                ok = select(0, &r, NULL, NULL, &tv) > 0 && recv(s, buf, sizeof buf, 0) > 0;
+            }
+            closesocket(s);
+        }
+        if (ok != state) nlog("keepalive: %s", ok ? "the link answers" : "no answer");
+        state = ok;
+    }
+    return 0;
+}
+
 void link_init(void)
 {
+    if (cfg.keepalive > 0) CloseHandle(CreateThread(NULL, 0, keepalive, NULL, 0, NULL));
     CloseHandle(CreateThread(NULL, 0, watcher, NULL, 0, NULL));
     if (cfg.link_window_test) CloseHandle(CreateThread(NULL, 0, window_test, NULL, 0, NULL));
     else if (cfg.link_window > 0) window_set(cfg.link_window);

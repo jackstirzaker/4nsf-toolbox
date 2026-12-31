@@ -65,10 +65,14 @@ around the Großer Stern and Ernst-Reuter-Platz and out over the Kaiserdamm.
   data; arrival time; zoom that follows speed and distance to the turn;
   off-route detection (50 m for four fixes) with automatic recalculation.
 - **Voice**: "In 400 metres take the exit", "Now turn left then turn
-  right". Announcements are joined from 48 short clips rendered once on the
+  right". Announcements are joined from 64 short clips rendered once on the
   build machine (`mkvoice.sh`), with espeak-ng or a Piper neural voice.
   Street names are shown, not spoken. A loudspeaker button on the map mutes
-  the voice.
+  the voice; `voice_volume` (0..100) sets how loud it is.
+- **Other apps**: the menu's "To VW menu" hides the program and leaves
+  guidance and voice running; starting it again brings it back.
+- **Keeping the link up**: `keepalive=30` fetches a tiny page every 30 s, for
+  phones whose hotspot switches off when idle (not yet proven on a unit).
 - **Traffic warnings**: jams, incidents and closures from the
   Rijkswaterstaat feed (national roads of the Netherlands) that lie on the
   route. A queue colours its stretch of the route orange (red when
@@ -168,21 +172,25 @@ one, which is not always the postal town.
 ## Offline routes (early)
 
 ```sh
-venv/bin/python navclient/mkroute.py isle-of-man-latest.osm.pbf iom.vrt    # needs only osmium
+venv/bin/python navclient/mkroute.py great-britain-latest.osm.pbf gb.vrt   # numpy and osmium
 ```
 
 Copy the file next to the program and set `route_file` in `navclient.ini`.
 The route is computed on the unit first; `route_url` is asked only when the
-file cannot give one (with it empty, never). It is written in the server's answer format, so guidance
-and voice are the same. `test/offroute_test.c` runs the router on the PC.
-The Isle of Man is 1 MB, and routes there were within a few percent of the
-online router's distance. On a unit, a 15 km route from a 10 MB file (a county)
-takes 2.5 s.
+file cannot give one (with it empty, never). It is written in the server's
+answer format, so guidance and voice are the same. The file is read a square
+at a time; near the two ends every road is searched, between them the major
+roads. `test/offroute_test.c` runs the router on the PC.
 
-Limits: no turn restrictions, lanes, traffic or address search (choose the
-destination on the map or from the saved places). The whole file is loaded
-and searched for every route, so a large country will not fit; that needs a
-tiled file and a hierarchy of roads.
+Limits: no turn restrictions, lanes, ferries or traffic. The search leans
+towards the destination, so a route may be a little longer than the best one.
+
+## Units
+
+`units=km` or `units=miles` in `navclient.ini` (or the menu's button) sets
+long distances and the speed; `short_units=metres` or `yards` the distances
+under 1 km, on screen and spoken. The voice folder has to be rendered by the
+current `mkvoice.sh` for the yards and miles clips.
 
 ## Building an offline map
 
@@ -365,7 +373,7 @@ network adapters. The last five logs are kept next to the program
 - Street names are not spoken, and the offline map does not show them.
 - Traffic warnings cover national roads in the Netherlands, are visual
   only, and do not change the route.
-- Metric units and English prompts only (the voice table in `guide.c` and
+- English prompts only (the voice table in `guide.c` and
   `mkvoice.sh` are the places to translate).
 - One route, no alternatives and no via points.
 - When the link drops, guidance continues on the route it has, and a

@@ -11,6 +11,7 @@ int main(int argc, char **argv)
     json = offroute_json(argv[1], atof(argv[2]), atof(argv[3]), argc > 6 ? atof(argv[6]) : -1,
                          atof(argv[4]), atof(argv[5]), err, sizeof err);
     if (!json) { fprintf(stderr, "%s\n", err); return 1; }
+    fprintf(stderr, "%s\n", err);                   /* the time each stage took */
     puts(json);
     free(json);
     return 0;

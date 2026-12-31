@@ -30,6 +30,8 @@ int main(int argc, char **argv)
 
     double deviate = argc > 2 ? atof(argv[2]) * 1000.0 : -1;
     guide_t g; guide_start(&g, r);
+    guide_miles = getenv("MILES") != NULL;
+    guide_yards = getenv("YARDS") != NULL;
     double pos = 0;             /* metres along the route */
     int seg = 0, spoken = 0, t = 0;
     while (pos < r->dist + 20) {

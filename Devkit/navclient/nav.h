@@ -19,6 +19,9 @@ typedef struct {
     char geocode_url[400];      /* {q}, optional {lat} {lon} */
     char traffic_url[300];      /* JSON feed of current obstructions (traffic.c); empty: no traffic warnings */
     char find_file[260];        /* offline search index (.vfind, see mkvfind.py) */
+    int miles, yards;           /* units = miles, short_units = yards */
+    int voice_volume;           /* 0..100: how loud the voice is, of the clips' own level */
+    int keepalive;              /* seconds between small requests that keep a phone's hotspot on; 0: none */
     char route_file[260];       /* offline road network (.vrt, see mkroute.py), used when no route can be fetched */
     char map_file[260];         /* offline vector map (.vmap, see mkvmap.py); tiles outside it come from tile_url */
     char suggest_url[400];      /* the same, asked while typing; empty: no suggestions */
@@ -102,6 +105,8 @@ void saved_load(void);                          /* also restores the voice switc
 void saved_store(void);
 void last_load(void);                           /* last position into cfg.home_lat / home_lon */
 void last_store(double lat, double lon);
+void units_load(void);                          /* units from the settings, or the menu's last choice */
+void units_store(int miles);
 int saved_count(void);                          /* favourites first, then recent places, newest first */
 const saved_t *saved_get(int i);
 void saved_visit(double lat, double lon, const char *name);

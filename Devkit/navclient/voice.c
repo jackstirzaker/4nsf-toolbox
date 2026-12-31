@@ -104,6 +104,11 @@ static void play(const utter_t *u)
         memcpy(pcm + pos, cl[i]->pcm, cl[i]->samples * 2);
         pos += cl[i]->samples + gap;
     }
+    if (cfg.voice_volume >= 0 && cfg.voice_volume < 100) {
+        /* by squares: the steps then sound about even */
+        int gain = cfg.voice_volume * cfg.voice_volume * 256 / 10000;
+        for (int i = 0; i < total; i++) pcm[i] = (short) (pcm[i] * gain / 256);
+    }
     if (cfg.voice_dump) dump_wav(pcm, total);
     {
         WAVEFORMATEX wf;

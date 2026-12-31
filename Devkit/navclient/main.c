@@ -85,7 +85,7 @@ static uint32_t g_drag_wx, g_drag_wy;
 
 enum { B_MENU = 1, B_ZIN, B_ZOUT, B_CENTER, B_GO, B_NOPIN, B_MUTE, B_TRAFFIC,
        SV_ROW = 400, SV_STAR = 410, SV_PREV = 420, SV_NEXT, SV_BACK, M_SAVED,
-       M_DEST = 20, M_STOP, M_VOICE, M_NIGHT, M_HEAD, M_REPEAT, M_BACK, M_EXIT, M_OVERVIEW, M_STEPS,
+       M_DEST = 20, M_STOP, M_VOICE, M_NIGHT, M_HEAD, M_REPEAT, M_BACK, M_EXIT, M_OVERVIEW, M_STEPS, M_HIDE, M_UNITS,
        S_PREV = 40, S_NEXT, S_BACK,
        K_KEY = 100, K_BKSP = 200, K_SPACE, K_SYM, K_SEARCH, K_CANCEL, R_PLACE = 300, R_CANCEL = 310, K_SUGG = 320 };
 
@@ -166,12 +166,22 @@ static void map_button(int id, int cx, int cy)
     if (g_nbtn < 64) { btn_t b = { id, cx - 22, cy - 22, 44, 44 }; g_btn[g_nbtn++] = b; }
 }
 
+/* a long distance in the chosen unit: "3.4 km", "12 mi" */
+static void fmt_long(float m, char *out, int n)
+{
+    float v = m / (guide_miles ? 1609.344f : 1000.0f);
+    const char *unit = guide_miles ? "mi" : "km";
+    if (v >= 10) snprintf(out, n, "%d %s", (int) (v + 0.5f), unit);
+    else snprintf(out, n, "%d.%d %s", (int) v, ((int) (v * 10)) % 10, unit);
+}
+
 static void fmt_dist(float m, char *out, int n)
 {
-    if (m >= 10000) snprintf(out, n, "%d km", (int) (m / 1000 + 0.5f));
-    else if (m >= 1000) snprintf(out, n, "%d.%d km", (int) (m / 1000), ((int) (m / 100)) % 10);
-    else if (m >= 100) snprintf(out, n, "%d m", ((int) (m + 25) / 50) * 50);
-    else snprintf(out, n, "%d m", ((int) (m + 5) / 10) * 10);
+    float v = guide_yards ? m / 0.9144f : m;
+    const char *unit = guide_yards ? "yd" : "m";
+    if (v >= 1000) fmt_long(m, out, n);
+    else if (v >= 100) snprintf(out, n, "%d %s", ((int) (v + 25) / 50) * 50, unit);
+    else snprintf(out, n, "%d %s", ((int) (v + 5) / 10) * 10, unit);
 }
 
 /* ---- road numbers and names -------------------------------------------------- */
@@ -543,15 +553,22 @@ static void draw_arrival_card(void)
     SYSTEMTIME st;
     int secs = (int) g_guide.remain_s, mins, x = 6, y = H - 52, cw = 68;
     char v[3][16];
-    const char *lab[3] = { "arrival", "min", "km" };
+    const char *lab[3] = { "arrival", "min", "" };
     GetLocalTime(&st);
     mins = st.wHour * 60 + st.wMinute + (secs + 30) / 60;
     snprintf(v[0], 16, "%d:%02d", (mins / 60) % 24, mins % 60);
     if (secs < 6000) snprintf(v[1], 16, "%d", (secs + 30) / 60);
     else { snprintf(v[1], 16, "%d:%02d", secs / 3600, (secs / 60) % 60); lab[1] = "hrs"; }
-    if (g_guide.remain_m >= 10000) snprintf(v[2], 16, "%d", (int) (g_guide.remain_m / 1000 + 0.5f));
-    else if (g_guide.remain_m >= 1000) snprintf(v[2], 16, "%d.%d", (int) (g_guide.remain_m / 1000), ((int) (g_guide.remain_m / 100)) % 10);
-    else { snprintf(v[2], 16, "%d", ((int) (g_guide.remain_m + 5) / 10) * 10); lab[2] = "m"; }
+    {   /* the figure and its unit go on separate lines */
+        static char unit[8];
+        char d[24], *gap;
+        fmt_dist(g_guide.remain_m, d, sizeof d);
+        gap = strchr(d, ' ');
+        if (gap) *gap = 0;
+        snprintf(v[2], 16, "%.15s", d);
+        snprintf(unit, sizeof unit, "%.7s", gap ? gap + 1 : "");
+        lab[2] = unit;
+    }
     card(x, y, cw * 3 + 2, 46, 12);
     for (int i = 0; i < 3; i++) {
         text(x + i * cw, y + 2, cw, 28, f_num, i == 0 ? rgb(110, 220, 130) : rgb(255, 255, 255), v[i], DT_CENTER | DT_VCENTER);
@@ -562,17 +579,19 @@ static void draw_arrival_card(void)
         gfx_disc(30.5f, y - 25.5f, 22, 0x0000, 6);
         gfx_disc(30, y - 28.0f, 21, C_CARD, 29);
         block(8, y - 50, 44, 44);
-        snprintf(sp, sizeof sp, "%d", (int) (g_gps.speed * 3.6f + 0.5f));
+        snprintf(sp, sizeof sp, "%d", (int) (g_gps.speed * (guide_miles ? 2.236936f : 3.6f) + 0.5f));
         text(8, y - 47, 44, 26, f_bold, rgb(255, 255, 255), sp, DT_CENTER | DT_VCENTER);
-        text(8, y - 25, 44, 12, f_tiny, rgb(150, 158, 170), "km/h", DT_CENTER | DT_VCENTER);
+        text(8, y - 25, 44, 12, f_tiny, rgb(150, 158, 170), guide_miles ? "mph" : "km/h", DT_CENTER | DT_VCENTER);
         if (g_gps.limit > 0) {
             /* the road's speed limit as Navigon knows it: a round sign beside the speed */
             char lim[8];
+            /* Navigon gives km/h; British limits are whole fives of mph */
+            int limit = guide_miles ? (int) (g_gps.limit * 0.621371f / 5 + 0.5f) * 5 : g_gps.limit;
             gfx_disc(78, y - 28.0f, 20, gfx_rgb(255, 255, 255), 32);
             gfx_ring(78, y - 28.0f, 18, 4, gfx_rgb(214, 30, 30), 32);
             block(58, y - 48, 40, 40);
-            snprintf(lim, sizeof lim, "%d", g_gps.limit);
-            text(58, y - 41, 40, 26, g_gps.limit >= 100 ? f_small : f_bold, rgb(20, 20, 20), lim, DT_CENTER | DT_VCENTER);
+            snprintf(lim, sizeof lim, "%d", limit);
+            text(58, y - 41, 40, 26, limit >= 100 ? f_small : f_bold, rgb(20, 20, 20), lim, DT_CENTER | DT_VCENTER);
         }
     }
 }
@@ -823,7 +842,18 @@ static void draw_menu(void)
     }
     for (int i = 0; i < 10; i++) {
         int needs_route = ids[i] == M_STOP || ids[i] == M_REPEAT || ids[i] == M_OVERVIEW || ids[i] == M_STEPS;
-        button(ids[i], 6 + (i % 2) * (W / 2), 32 + (i / 2) * 48, W / 2 - 12, 43, label[i], f_med, !needs_route || g_guiding);
+        int x = 6 + (i % 2) * (W / 2), y = 32 + (i / 2) * 48, w = W / 2 - 12;
+        if (ids[i] == M_EXIT) {             /* the last place holds two: leave it running, or end it */
+            button(M_HIDE, x, y, w * 2 / 3 - 4, 43, "To VW menu", f_med, 1);
+            button(M_EXIT, x + w * 2 / 3, y, w - w * 2 / 3, 43, "Exit", f_med, 1);
+            continue;
+        }
+        if (ids[i] == M_SAVED) {            /* shares its place with the units */
+            button(M_SAVED, x, y, w * 2 / 3 - 4, 43, label[i], f_med, 1);
+            button(M_UNITS, x + w * 2 / 3, y, w - w * 2 / 3, 43, guide_miles ? "miles" : "km", f_med, 1);
+            continue;
+        }
+        button(ids[i], x, y, w, 43, label[i], f_med, !needs_route || g_guiding);
     }
 }
 
@@ -1073,7 +1103,11 @@ static void on_route(int id, rres_t *res)
         if (!res->reroute) {
             if (g_dest.have_ll && strcmp(g_dest.name, "Point on the map")) saved_visit(g_dest.lat, g_dest.lon, g_dest.name);
             voice_say_clip("calculated");
-            toast("%s: %d km", g_route->dname[0] ? g_route->dname : "Destination", (int) (g_route->dist / 1000 + 0.5f));
+            {
+                char far_d[24];
+                fmt_long(g_route->dist, far_d, sizeof far_d);
+                toast("%s: %s", g_route->dname[0] ? g_route->dname : "Destination", far_d);
+            }
         }
     }
     free(res);
@@ -1228,11 +1262,14 @@ void app_steps_text(char *out, int len)
     int o = 0;
     out[0] = 0;
     if (!r) { snprintf(out, len, "no route\n"); return; }
-    o += snprintf(out + o, len - o, "%s: %.1f km, %d min\n", r->dname[0] ? r->dname : "Route", r->dist / 1000, (int) (r->dur / 60 + 0.5f));
+    char far_d[24];
+    fmt_long(r->dist, far_d, sizeof far_d);
+    o += snprintf(out + o, len - o, "%s: %s, %d min\n", r->dname[0] ? r->dname : "Route", far_d, (int) (r->dur / 60 + 0.5f));
     for (int i = 0; i < r->nsteps && o < len - 300; i++) {
         char t[220];
         step_text(&r->steps[i], t, sizeof t);
-        o += snprintf(out + o, len - o, "%7.1f km  %s%s\n", r->steps[i].at / 1000, t, step_spoken(&r->steps[i]) ? "" : "  (not announced)");
+        o += snprintf(out + o, len - o, "%7.1f %s  %s%s\n", r->steps[i].at / (guide_miles ? 1609.344f : 1000.0f),
+                      guide_miles ? "mi" : "km", t, step_spoken(&r->steps[i]) ? "" : "  (not announced)");
     }
 }
 
@@ -1337,11 +1374,17 @@ static void click(int id)
     case M_REPEAT: if (g_last_utter.nclips) voice_say(&g_last_utter); g_screen = SCR_MAP; break;
     case M_BACK: g_screen = SCR_MAP; break;
     case M_OVERVIEW: fit_route(); g_screen = SCR_MAP; break;
+    case M_UNITS: units_store(!guide_miles); break;
     case M_STEPS: g_steps_page = 0; g_screen = SCR_STEPS; break;
     case S_PREV: if (g_steps_page) g_steps_page--; break;
     case S_NEXT: g_steps_page++; break;
     case S_BACK: g_screen = SCR_MAP; break;
     case M_EXIT: PostMessageW(g_wnd, WM_CLOSE, 0, 0); break;
+    case M_HIDE:                        /* as the stock navigation does: guidance and voice carry on */
+        nlog("hidden: back to the VW menu");
+        g_screen = SCR_MAP;
+        ShowWindow(g_wnd, SW_HIDE);
+        break;
     case K_BKSP: { int n = (int) wcslen(g_text); if (n) g_text[n - 1] = 0; sugg_touch(); break; }
     case K_SPACE: { int n = (int) wcslen(g_text); if (n && n < 90) { g_text[n] = L' '; g_text[n + 1] = 0; } sugg_touch(); break; }
     case K_SYM: g_keys_sym = !g_keys_sym; break;
@@ -1401,6 +1444,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         g_screen = SCR_MAP;
         request_route(d, 0);
         free(d);
+        ShowWindow(w, SW_SHOW);
         SetForegroundWindow(w);
         return 0;
     }
@@ -1500,11 +1544,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmdline, int show)
     struct { BITMAPINFOHEADER h; DWORD mask[3]; } bi;
     HWND other = FindWindowW(L"NavClient", NULL);
     (void) prev; (void) cmdline; (void) show;
-    if (other) { SetForegroundWindow(other); return 0; }
+    if (other) { ShowWindow(other, SW_SHOW); SetForegroundWindow(other); return 0; }
 
     cfg_load();
     saved_load();
     last_load();
+    units_load();
     nlog("navclient " NAV_VERSION " starting");
     W = GetSystemMetrics(SM_CXSCREEN); H = GetSystemMetrics(SM_CYSCREEN);
     if (W > 800 || W < 240) { W = 480; H = 272; }

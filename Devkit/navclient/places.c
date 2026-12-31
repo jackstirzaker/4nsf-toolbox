@@ -60,6 +60,34 @@ void last_store(double lat, double lon)
     fclose(f);
 }
 
+/* km or miles: the settings' choice until the menu's button has been used */
+static FILE *open_units(const wchar_t *mode)
+{
+    wchar_t path[MAX_PATH];
+    wsprintfW(path, L"%sunits.txt", cfg.dir);
+    return _wfopen(path, mode);
+}
+
+void units_load(void)
+{
+    FILE *f = open_units(L"r");
+    int miles;
+    guide_miles = cfg.miles;
+    guide_yards = cfg.yards;
+    if (!f) return;
+    if (fscanf(f, "%d", &miles) == 1) guide_miles = miles != 0;
+    fclose(f);
+}
+
+void units_store(int miles)
+{
+    FILE *f = open_units(L"w");
+    guide_miles = miles;
+    if (!f) return;
+    fprintf(f, "%d\n", miles);
+    fclose(f);
+}
+
 void saved_load(void)
 {
     char line[400];

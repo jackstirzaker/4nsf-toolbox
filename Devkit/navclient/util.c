@@ -107,6 +107,7 @@ void cfg_load(void)
     wsprintfW(cfg.cache_dir, L"%scache", cfg.dir);
     cfg.http_port = 8080;
     cfg.appcom_port = 27110;
+    cfg.voice_volume = 100;
     cfg.home_lat = 52.4227; cfg.home_lon = 10.7865;
     cfg.zoom = 15; cfg.min_zoom = 3; cfg.max_zoom = 18;
     cfg.heading_up = 1; cfg.voice = 1; cfg.night = 2; cfg.precision = 6; cfg.mem_tiles = 40; cfg.net_timeout = 30;
@@ -132,10 +133,14 @@ void cfg_load(void)
         else if (!strcmp(line, "font_face")) set(cfg.font_face, sizeof cfg.font_face, v);
         else if (!strcmp(line, "font_file")) set(cfg.font_file, sizeof cfg.font_file, v);
         else if (!strcmp(line, "show_speed")) cfg.show_speed = atoi(v);
+        else if (!strcmp(line, "units")) cfg.miles = !strcmp(v, "miles");
+        else if (!strcmp(line, "short_units")) cfg.yards = !strcmp(v, "yards");
         else if (!strcmp(line, "route_url")) set(cfg.route_url, sizeof cfg.route_url, v);
         else if (!strcmp(line, "geocode_url")) set(cfg.geocode_url, sizeof cfg.geocode_url, v);
         else if (!strcmp(line, "suggest_url")) set(cfg.suggest_url, sizeof cfg.suggest_url, v);
         else if (!strcmp(line, "find_file")) set(cfg.find_file, sizeof cfg.find_file, v);
+        else if (!strcmp(line, "voice_volume")) cfg.voice_volume = atoi(v);
+        else if (!strcmp(line, "keepalive")) cfg.keepalive = atoi(v);
         else if (!strcmp(line, "route_file")) set(cfg.route_file, sizeof cfg.route_file, v);
         else if (!strcmp(line, "map_file")) set(cfg.map_file, sizeof cfg.map_file, v);
         else if (!strcmp(line, "traffic_url")) set(cfg.traffic_url, sizeof cfg.traffic_url, v);

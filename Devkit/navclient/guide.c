@@ -28,11 +28,21 @@ const char *const voice_clips[][2] = {
     { "km5", "5 kilometres" }, { "km10", "10 kilometres" }, { "km20", "20 kilometres" },
     { "km30", "30 kilometres" }, { "km50", "50 kilometres" }, { "km100", "100 kilometres" },
     { "km200", "200 kilometres" },
+    { "y50", "50 yards" }, { "y100", "100 yards" }, { "y200", "200 yards" }, { "y300", "300 yards" },
+    { "y400", "400 yards" }, { "y500", "500 yards" }, { "y800", "800 yards" },
+    { "mi_half", "half a mile" }, { "mi1", "1 mile" }, { "mi2", "2 miles" }, { "mi5", "5 miles" },
+    { "mi10", "10 miles" }, { "mi20", "20 miles" }, { "mi30", "30 miles" }, { "mi50", "50 miles" },
+    { "mi100", "100 miles" },
     { "calculated", "The route has been calculated" },
     { "recalc", "The route is being recalculated" },
     { "noroute", "No route could be found" },
     { "nolink", "No data connection" },
     { NULL, NULL } };
+
+int guide_miles, guide_yards;
+
+#define YD 0.9144f
+#define MILE 1609.344f
 
 enum { S_FAR = 1, S_MID = 2, S_NEAR = 4, S_FOLLOW = 8 };
 
@@ -102,18 +112,29 @@ static void add_manoeuvre(utter_t *u, const step_t *s, int imminent)
     }
 }
 
+/* the spoken distance nearest to m: short ones in metres or yards, long ones in kilometres or miles */
 static const char *dist_clip(float m)
 {
-    static const struct { int m; const char *c; } t[] = {
-        { 50, "d50" }, { 100, "d100" }, { 200, "d200" }, { 300, "d300" }, { 400, "d400" }, { 500, "d500" },
-        { 800, "d800" }, { 1000, "d1000" }, { 2000, "d2000" }, { 3000, "d3000" } };
-    int best = 0;
+    typedef struct { float m; const char *c; } dc_t;
+    static const dc_t metric[] = { { 50, "d50" }, { 100, "d100" }, { 200, "d200" }, { 300, "d300" }, { 400, "d400" },
+        { 500, "d500" }, { 800, "d800" }, { 0, NULL } };
+    static const dc_t yards[] = { { 50 * YD, "y50" }, { 100 * YD, "y100" }, { 200 * YD, "y200" }, { 300 * YD, "y300" },
+        { 400 * YD, "y400" }, { 500 * YD, "y500" }, { 800 * YD, "y800" }, { 0, NULL } };
+    static const dc_t km[] = { { 1000, "d1000" }, { 2000, "d2000" }, { 3000, "d3000" }, { 0, NULL } };
+    static const dc_t miles[] = { { MILE, "mi1" }, { 2 * MILE, "mi2" }, { 0, NULL } };
+    static const dc_t half[] = { { MILE / 2, "mi_half" }, { 0, NULL } };
+    const dc_t *set[3];
+    const char *best = "d50";
     float bd = 1e9f;
-    for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
-        float d = m > t[i].m ? m - t[i].m : t[i].m - m;
-        if (d < bd) { bd = d; best = (int) i; }
-    }
-    return t[best].c;
+    set[0] = guide_yards ? yards : metric;
+    set[1] = guide_miles ? miles : km;
+    set[2] = guide_miles && guide_yards ? half : NULL;      /* "800 metres" already is half a mile */
+    for (int k = 0; k < 3; k++)
+        for (const dc_t *t = set[k]; t && t->c; t++) {
+            float d = m > t->m ? m - t->m : t->m - m;
+            if (d < bd) { bd = d; best = t->c; }
+        }
+    return best;
 }
 
 static const char *mod_word(int mod)
@@ -255,18 +276,24 @@ int guide_update(guide_t *g, double lat, double lon, float v, utter_t *u)
         *said |= S_MID | S_FAR | S_FOLLOW;
         return flags | G_SPEAK;
     }
-    if (!(*said & S_FAR) && v > 14 && d <= 2000.0f + v * 2.0f && d > 1500.0f) {
-        add(u, "in"); add(u, "d2000");
-        add_manoeuvre(u, n, 0);
-        *said |= S_FAR | S_FOLLOW;
-        return flags | G_SPEAK;
+    {   /* an early notice on fast roads: 2 km, or 1 mile */
+        float far_m = guide_miles ? MILE : 2000.0f;
+        if (!(*said & S_FAR) && v > 14 && d <= far_m + v * 2.0f && d > far_m * 0.75f) {
+            add(u, "in"); add(u, guide_miles ? "mi1" : "d2000");
+            add_manoeuvre(u, n, 0);
+            *said |= S_FAR | S_FOLLOW;
+            return flags | G_SPEAK;
+        }
     }
-    if (!(*said & S_FOLLOW) && d > 5000.0f) {
-        static const struct { int km; const char *c; } k[] = {
-            { 200, "km200" }, { 100, "km100" }, { 50, "km50" }, { 30, "km30" }, { 20, "km20" }, { 10, "km10" }, { 5, "km5" } };
+    if (!(*said & S_FOLLOW) && d > 5.0f * (guide_miles ? MILE : 1000.0f)) {
+        static const struct { int n; const char *km, *mi; } k[] = {
+            { 200, "km200", NULL }, { 100, "km100", "mi100" }, { 50, "km50", "mi50" }, { 30, "km30", "mi30" },
+            { 20, "km20", "mi20" }, { 10, "km10", "mi10" }, { 5, "km5", "mi5" } };
         add(u, "follow");
-        for (unsigned i = 0; i < sizeof k / sizeof k[0]; i++)
-            if (d >= k[i].km * 1000.0f) { add(u, "for"); add(u, k[i].c); break; }
+        for (unsigned i = 0; i < sizeof k / sizeof k[0]; i++) {
+            const char *clip = guide_miles ? k[i].mi : k[i].km;
+            if (clip && d >= k[i].n * (guide_miles ? MILE : 1000.0f)) { add(u, "for"); add(u, clip); break; }
+        }
         *said |= S_FOLLOW;
         return flags | G_SPEAK;
     }

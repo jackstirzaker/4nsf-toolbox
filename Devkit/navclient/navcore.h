@@ -123,4 +123,7 @@ extern const char *const voice_clips[][2];
 enum { SHARE_NONE, SHARE_POINT, SHARE_TEXT, SHARE_FOLLOW };
 int share_parse(const char *in, double *lat, double *lon, char *name, int nn, char *query, int nq);
 
+/* guide.c: miles instead of kilometres, yards instead of metres */
+extern int guide_miles, guide_yards;
+
 #endif
