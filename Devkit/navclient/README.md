@@ -182,7 +182,8 @@ answer format, so guidance and voice are the same. The file is read a square
 at a time; near the two ends every road is searched, between them the major
 roads. `test/offroute_test.c` runs the router on the PC.
 
-Limits: no turn restrictions, lanes, ferries or traffic. The search leans
+Banned turns are obeyed, except those the map describes by way of another
+road. Limits: no lanes, ferries or traffic. The search leans
 towards the destination, so a route may be a little longer than the best one.
 
 ## Units

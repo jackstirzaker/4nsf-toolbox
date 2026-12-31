@@ -5,7 +5,8 @@
  * The search runs over directed road pieces rather than junctions, so that
  * turning round in the road can be ruled out. Only the squares of the file
  * that are needed are read; away from the two ends only major roads are
- * looked at. Turn restrictions, lanes, ferries and traffic are not known.
+ * looked at. Banned turns are kept to (see mkroute.py for which); lanes, ferries and
+ * traffic are not known.
  */
 #include <math.h>
 #include <stdarg.h>
@@ -102,7 +103,7 @@ static double arrive_bearing(const graph_t *g, uint32_t d)
 }
 
 /* ---- the road file ---------------------------------------------------------
- * VRT2 (mkroute.py): squares of a grid, loaded as needed and kept while there
+ * VRT3 (mkroute.py): squares of a grid, loaded as needed and kept while there
  * is room. Layer 0 has all roads, layer 1 the ways between major junctions. */
 #define CACHE_BYTES (24u << 20)
 #define CACHE_SLOTS 256
@@ -119,14 +120,17 @@ typedef struct {
     uint16_t pad;
 } rec_t;
 
+typedef struct { uint32_t node; uint8_t bin, bout; uint16_t pad; } ban_t;    /* a turn not allowed */
+
 typedef struct {
     int used, layer;
-    uint32_t cell, size, nnodes, nrec, nshape, nstr;
+    uint32_t cell, size, nnodes, nrec, nshape, nstr, nban;
     unsigned stamp;
     char *data;
     const uint32_t *id, *first;
     const pt_t *node, *shape;
     const rec_t *rec;
+    const ban_t *ban;
     const char *str;
 } tile_t;
 
@@ -153,7 +157,7 @@ static road_t *roads_open(const char *file)
     unsigned char h[4 + 2 * 28];
     if (!r) return NULL;
     r->f = fopen(file, "rb");
-    if (!r->f || fread(h, 1, sizeof h, r->f) != sizeof h || memcmp(h, "VRT2", 4)) goto bad;
+    if (!r->f || fread(h, 1, sizeof h, r->f) != sizeof h || memcmp(h, "VRT3", 4)) goto bad;
     for (int i = 0; i < 2; i++) {
         uint32_t v[7], n;
         memcpy(v, h + 4 + i * 28, sizeof v);
@@ -182,11 +186,11 @@ static int64_t cell_at(const road_t *r, int layer, int32_t lat, int32_t lon)
 static const tile_t *tile_get_road(road_t *r, int layer, int64_t cell)
 {
     tile_t *t = NULL, *old;
-    uint32_t off, len, h[4];
+    uint32_t off, len, h[5];
     if (cell < 0) return NULL;
     off = r->layer[layer].table[cell * 2];
     len = r->layer[layer].table[cell * 2 + 1];
-    if (!off || len < 16 || len > 32u << 20) return NULL;
+    if (!off || len < 20 || len > 32u << 20) return NULL;
     if (r->layer[layer].slot[cell]) {
         tile_t *c = &r->tile[r->layer[layer].slot[cell] - 1];
         c->stamp = ++r->stamp;
@@ -216,14 +220,15 @@ static const tile_t *tile_get_road(road_t *r, int layer, int64_t cell)
         r->read_ms += NOW() - before;
     }
     memcpy(h, t->data, sizeof h);
-    t->nnodes = h[0]; t->nrec = h[1]; t->nshape = h[2]; t->nstr = h[3];
-    if (16 + 16.0 * t->nnodes + 4 + 36.0 * t->nrec + 8.0 * t->nshape + t->nstr != (double) len) goto bad;
-    t->id = (const uint32_t *) (t->data + 16);
+    t->nnodes = h[0]; t->nrec = h[1]; t->nshape = h[2]; t->nstr = h[3]; t->nban = h[4];
+    if (20 + 16.0 * t->nnodes + 4 + 36.0 * t->nrec + 8.0 * t->nshape + 8.0 * t->nban + t->nstr != (double) len) goto bad;
+    t->id = (const uint32_t *) (t->data + 20);
     t->node = (const pt_t *) (t->id + t->nnodes);
     t->first = (const uint32_t *) (t->node + t->nnodes);
     t->rec = (const rec_t *) (t->first + t->nnodes + 1);
     t->shape = (const pt_t *) (t->rec + t->nrec);
-    t->str = (const char *) (t->shape + t->nshape);
+    t->ban = (const ban_t *) (t->shape + t->nshape);
+    t->str = (const char *) (t->ban + t->nban);
     t->used = 1; t->layer = layer; t->cell = (uint32_t) cell; t->size = len; t->stamp = ++r->stamp;
     r->bytes += len;
     r->loads++;
@@ -243,6 +248,19 @@ static int find_node(const tile_t *t, uint32_t id)
         if (t->id[mid] < id) lo = mid + 1; else hi = mid;
     }
     return lo < t->nnodes && t->id[lo] == id ? (int) lo : -1;
+}
+
+/* may one arriving at this node on bearing bin leave on bearing bout? */
+static int banned(const tile_t *t, uint32_t node, uint8_t bin, uint8_t bout)
+{
+    uint32_t lo = 0, hi = t->nban;
+    while (lo < hi) {
+        uint32_t mid = (lo + hi) / 2;
+        if (t->ban[mid].node < node) lo = mid + 1; else hi = mid;
+    }
+    for (; lo < t->nban && t->ban[lo].node == node; lo++)
+        if (t->ban[lo].bin == bin && t->ban[lo].bout == bout) return 1;
+    return 0;
 }
 
 static uint32_t node_of_rec(const tile_t *t, uint32_t rec)
@@ -527,6 +545,7 @@ static int search(road_t *r, const spot_t *a, const spot_t *b, double heading, d
             state_t probe;
             if (e->to == v_from && dbg_last - dbg_first > 1) continue;       /* turn round only at a dead end */
             if (need && !layer && !(e->flags & need)) continue;
+            if (t->nban && banned(t, id, bin, e->bout)) continue;
             if (dbg_last - dbg_first > 2) {
                 int d = abs((int8_t) (e->bout - bin));                       /* 128 = back the way we came */
                 c += d > 99 ? 40.0f : d > 32 ? 6.0f : 1.0f;

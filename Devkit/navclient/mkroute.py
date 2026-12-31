@@ -9,13 +9,14 @@ layers: 0 has every road, squares of 0.1 x 0.06 degrees; 1 has the way between
 the junctions of the major roads (secondary and up), squares four times as
 wide and eight times as high, for the middle of long trips.
 
-Little endian. Header: "VRT2", then per layer u32 x0, y0, width, height, cell
+Little endian. Header: "VRT3", then per layer u32 x0, y0, width, height, cell
 width, cell height (degrees * 1e6), index offset; an index is width * height
 pairs of u32 offset, u32 length. x = (lon + 180) / cell, y = (lat + 90) / cell.
 
-A square: u32 nodes, records, shape points, string bytes; u32 id[nodes]
+A square: u32 nodes, records, shape points, string bytes, banned turns; u32 id[nodes]
 (ascending); i32 lat, lon [nodes]; u32 first[nodes + 1]; the records leaving
-those nodes; i32 lat, lon [shape points]; strings (offset 0 is empty).
+those nodes; i32 lat, lon [shape points]; the banned turns, by node: u32 node id, u8
+arriving bearing, u8 leaving bearing, u16 0; strings (offset 0 is empty).
 
 A record (36 bytes), one for each direction a road may be driven:
 u32 to (node id), i32 to_lat, to_lon, u32 shape (layer 1: the number, within
@@ -26,7 +27,8 @@ flags: 1 two-way, 2 shape stored backwards, 4 roundabout, 8 slip road,
 16 major road, 32 through road (not residential or service).
 
 Parts of the network with fewer than 200 roads are dropped. Turn restrictions
-and ferries are not read.
+by way of a node are read; those by way of a road, or with conditions, and
+ferries are not.
 
 Map data (c) OpenStreetMap contributors, ODbL.
 """
@@ -104,6 +106,7 @@ def read(path):
     refs, wstart = array.array("q"), array.array("q", [0])
     wname, wref, wspeed, wdir, wflag = (array.array("i") for _ in range(5))
     strings, names = {"": 0}, [""]
+    wid, turns, skipped = array.array("q"), [], {"by way": 0, "conditional": 0}
 
     def string(s):
         if s not in strings:
@@ -135,6 +138,7 @@ def read(path):
                         way = [int(r[1:].split("x")[0]) for r in p[1:].split(",")]
                 if not drivable(tags) or len(way) < 2:
                     continue
+                wid.append(int(line.split(" ", 1)[0][1:]))
                 refs.extend(way)
                 wstart.append(len(refs))
                 wname.append(string(tags.get("name", "")))
@@ -145,9 +149,71 @@ def read(path):
                              (LINK if tags["highway"].endswith("_link") else 0) |
                              (MAJOR if tags["highway"] in MAJOR_ROADS else 0) |
                              (0 if tags["highway"] in SIDE_ROADS else THROUGH))
+            elif line[0] == "r":
+                tags, members = {}, []
+                for p in line.split()[1:]:
+                    if p[0] == "T" and len(p) > 1:
+                        tags = dict((unescape(k), unescape(v)) for k, _, v in
+                                    (kv.partition("=") for kv in p[1:].split(",")))
+                    elif p[0] == "M" and len(p) > 1:
+                        members = [(m.partition("@")[0], m.partition("@")[2]) for m in p[1:].split(",")]
+                if tags.get("type") != "restriction":
+                    continue
+                rule = tags.get("restriction:motorcar") or tags.get("restriction:motor_vehicle") or tags.get("restriction")
+                if not rule:
+                    skipped["conditional"] += any(k.endswith(":conditional") for k in tags)
+                    continue
+                excepted = tags.get("except", "").split(";")
+                if not rule.startswith(("no_", "only_")) or {"motorcar", "motor_vehicle"} & set(excepted):
+                    continue
+                part = lambda role, kind: [int(m[1:]) for m, r in members if r == role and m[0] == kind]
+                via = part("via", "n")
+                if len(via) != 1:
+                    skipped["by way"] += 1
+                    continue
+                for f_way in part("from", "w"):
+                    for t_way in part("to", "w"):
+                        turns.append((rule, f_way, via[0], t_way))
     npa = lambda a, t: np.frombuffer(a, dtype=t) if len(a) else np.zeros(0, t)
     return (npa(nid, np.int64), npa(nlat, np.int32), npa(nlon, np.int32), npa(refs, np.int64),
-            npa(wstart, np.int64), tuple(npa(a, np.int32) for a in (wname, wref, wspeed, wdir, wflag)), names)
+            npa(wstart, np.int64), tuple(npa(a, np.int32) for a in (wname, wref, wspeed, wdir, wflag)), names,
+            npa(wid, np.int64), turns, skipped)
+
+
+def turn_bans(turns, find_node, recs, tail, head, rec_way):
+    """the turn restrictions as (junction, arriving bearing, leaving bearing) that may not be taken"""
+    nodes = {}
+    for rule, f_way, via, t_way in turns:
+        v = find_node(via)
+        if v is not None:
+            nodes.setdefault(v, []).append((rule, f_way, t_way))
+    into, out_of = {}, {}
+    for table, end in ((into, head), (out_of, tail)):
+        for i in np.flatnonzero(np.isin(end, np.fromiter(nodes, np.int64, len(nodes)))).tolist():
+            table.setdefault(int(end[i]), []).append(i)
+    bin_, bout, way = recs["bin"], recs["bout"], rec_way
+    bans = set()
+    for v, rules in nodes.items():
+        for rule, f_way, t_way in rules:
+            arriving = [i for i in into.get(v, ()) if way[i] == f_way]
+            leaving = [i for i in out_of.get(v, ()) if way[i] == t_way]
+            pairs = [(i, o) for i in arriving for o in leaving]
+            if len(pairs) > 1:          # a way that goes on through the junction: the rule's name says which
+                want = {"left": -64, "right": 64, "straight": 0, "u": 128}[rule.split("_")[1]] \
+                    if rule.split("_")[1] in ("left", "right", "straight", "u") else None
+                if want is None:
+                    continue
+                off = lambda p: abs((int(bout[p[1]]) - int(bin_[p[0]]) - want + 128) % 256 - 128)
+                best = min(pairs, key=off)
+                if off(best) > 48:
+                    continue
+                pairs = [best]
+            for i, o in pairs:
+                if rule.startswith("no_"):
+                    bans.add((v, int(bin_[i]), int(bout[o])))
+                else:
+                    bans.update((v, int(bin_[i]), int(bout[x])) for x in out_of.get(v, ()) if bout[x] != bout[o])
+    return np.array(sorted(bans), np.int64).reshape(-1, 3)
 
 
 def bearing(lat1, lon1, lat2, lon2):
@@ -169,7 +235,7 @@ def ranges(starts, counts):
     return np.cumsum(out)
 
 
-def write_layer(f, layer, nodes, nlat, nlon, tail, recs, shape_start, shlat, shlon, names):
+def write_layer(f, layer, nodes, nlat, nlon, tail, recs, shape_start, shlat, shlon, names, bans):
     """nodes: ids present in this layer; tail: start node of each record, records sorted by it
     within a square. Returns the header entry and, for each record, its number in its square."""
     cw, ch = CELL[layer]
@@ -191,6 +257,11 @@ def write_layer(f, layer, nodes, nlat, nlon, tail, recs, shape_start, shlat, shl
     rank[nodes] = np.arange(len(nodes))
     rec_order = np.lexsort((np.arange(len(recs)), rank[tail]))       # by square, then node
     rec_cell = cell_of_node[tail][rec_order]
+    bans = bans[cell_of_node[bans[:, 0]] >= 0]
+    bans = bans[np.lexsort((bans[:, 2], bans[:, 1], bans[:, 0], cell_of_node[bans[:, 0]]))]
+    ban_cell = cell_of_node[bans[:, 0]]
+    packed = np.zeros(len(bans), np.dtype([("node", "<u4"), ("bin", "u1"), ("bout", "u1"), ("pad", "<u2")]))
+    packed["node"], packed["bin"], packed["bout"] = bans[:, 0], bans[:, 1], bans[:, 2]
     cuts = np.concatenate([[0], np.flatnonzero(np.diff(cell)) + 1, [len(nodes)]])
     for a, b in zip(cuts[:-1], cuts[1:]):
         c = int(cell[a])
@@ -226,12 +297,14 @@ def write_layer(f, layer, nodes, nlat, nlon, tail, recs, shape_start, shlat, shl
         while len(blob) % 4:
             blob.append(0)
         at = f.tell()
-        f.write(struct.pack("<IIII", len(here), len(out), len(shape), len(blob)))
+        mine = packed[np.searchsorted(ban_cell, c):np.searchsorted(ban_cell, c, side="right")]
+        f.write(struct.pack("<IIIII", len(here), len(out), len(shape), len(blob), len(mine)))
         f.write(here.astype("<u4").tobytes())
         f.write(np.column_stack([nlat[here], nlon[here]]).astype("<i4").tobytes())
         f.write(first.astype("<u4").tobytes())
         f.write(out.tobytes())
         f.write(np.column_stack([shlat[shape], shlon[shape]]).astype("<i4").tobytes())
+        f.write(mine.tobytes())
         f.write(blob)
         struct.pack_into("<II", index, c * 8, at, f.tell() - at)
     end = f.tell()
@@ -249,10 +322,10 @@ def main():
         filtered = os.path.join(tmp, "roads.osm.pbf")
         opl = os.path.join(tmp, "roads.opl")
         say("filtering the extract")
-        subprocess.run(["osmium", "tags-filter", "-o", filtered, extract, "w/highway=" + ",".join(SPEED)], check=True)
+        subprocess.run(["osmium", "tags-filter", "-o", filtered, extract, "w/highway=" + ",".join(SPEED), "r/type=restriction"], check=True)
         subprocess.run(["osmium", "cat", "-f", "opl", "-o", opl, filtered], check=True)
         say("reading")
-        nid, nlat, nlon, refs, wstart, (wname, wref, wspeed, wdir, wflag), names = read(opl)
+        nid, nlat, nlon, refs, wstart, (wname, wref, wspeed, wdir, wflag), names, wid, turns, skipped = read(opl)
 
     say("cutting %d ways at the junctions" % (len(wstart) - 1))
     order = np.argsort(nid, kind="stable")
@@ -337,6 +410,21 @@ def main():
     by_tail = np.argsort(tail, kind="stable")
     recs, tail, head, shape_start = recs[by_tail], tail[by_tail], head[by_tail], shape_start[by_tail]
 
+    def find_node(osm_id):
+        """the junction number of an OSM node, or None when it is not one"""
+        k = np.searchsorted(nid, osm_id)
+        if k >= len(nid) or nid[k] != osm_id:
+            return None
+        j = np.searchsorted(ends, k)
+        if j >= len(ends) or ends[j] != k:
+            return None
+        u = np.searchsorted(used, j)
+        return int(renum[u]) if u < len(used) and used[u] == j else None
+
+    bans = turn_bans(turns, find_node, recs, tail, head, wid[w[edge]][by_tail])
+    say("%d turn restrictions, %d banned turns; left out: %d by way of another road, %d with conditions" %
+        (len(turns), len(bans), skipped["by way"], skipped["conditional"]))
+
     say("joining the major roads")
     n = len(lat)
     major = np.flatnonzero(recs["flags"] & MAJOR)
@@ -356,6 +444,7 @@ def main():
         x, y = near
         if ((x, v) in into and y not in leaving) or ((y, v) in into and x not in leaving):
             junction.add(v)
+    junction.update(v for v in np.unique(bans[:, 0]).tolist() if v in neighbours)
     length_m = (recs["len"] / 10.0).tolist()
     seconds = (recs["len"] * 0.36 / recs["kmh"]).tolist()
     bout, bin_, head_l = recs["bout"].tolist(), recs["bin"].tolist(), head.tolist()
@@ -401,12 +490,12 @@ def main():
     header = 4 + 2 * 28
     with open(output, "wb") as f:
         f.seek(header)
-        h0, number = write_layer(f, 0, np.arange(n), lat, lon, tail, recs, shape_start, plat, plon, names)
+        h0, number = write_layer(f, 0, np.arange(n), lat, lon, tail, recs, shape_start, plat, plon, names, bans)
         up["shape"] = number[np.array(begin, np.int64)]
-        h1, _ = write_layer(f, 1, up_nodes, lat, lon, up_tail, up, None, plat[:0], plon[:0], names)
+        h1, _ = write_layer(f, 1, up_nodes, lat, lon, up_tail, up, None, plat[:0], plon[:0], names, bans)
         size = f.tell()
         f.seek(0)
-        f.write(b"VRT2" + struct.pack("<7I", *h0) + struct.pack("<7I", *h1))
+        f.write(b"VRT3" + struct.pack("<7I", *h0) + struct.pack("<7I", *h1))
     say("%d junctions, %d records, %d major ways; %s is %.1f MB" % (n, len(recs), len(up), output, size / 1e6))
     if size >= 2 ** 31:
         sys.exit("too large for the reader")
