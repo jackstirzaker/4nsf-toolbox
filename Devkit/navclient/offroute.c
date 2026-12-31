@@ -105,7 +105,7 @@ static double arrive_bearing(const graph_t *g, uint32_t d)
  * VRT2 (mkroute.py): squares of a grid, loaded as needed and kept while there
  * is room. Layer 0 has all roads, layer 1 the ways between major junctions. */
 #define CACHE_BYTES (24u << 20)
-#define CACHE_SLOTS 1024
+#define CACHE_SLOTS 256
 #define MAX_STATES 450000u
 #define GREED 1.15f                 /* A* leans towards the destination: much less searching */
 enum { TWOWAY = 1, REVERSED = 2, ROUND_R = 4, LINK_R = 8, MAJOR = 16, THROUGH = 32 };
@@ -132,17 +132,17 @@ typedef struct {
 
 typedef struct {
     FILE *f;
-    struct { uint32_t x0, y0, w, h, cw, ch, index; uint32_t *table; } layer[2];
+    struct { uint32_t x0, y0, w, h, cw, ch, index; uint32_t *table; uint16_t *slot; } layer[2];   /* slot: 1 + where a square is cached */
     tile_t tile[CACHE_SLOTS];
     uint32_t bytes, loads;
+    unsigned read_ms;
     unsigned stamp;
 } road_t;
 
 static void roads_close(road_t *r)
 {
     for (int i = 0; i < CACHE_SLOTS; i++) free(r->tile[i].data);
-    free(r->layer[0].table);
-    free(r->layer[1].table);
+    for (int i = 0; i < 2; i++) { free(r->layer[i].table); free(r->layer[i].slot); }
     if (r->f) fclose(r->f);
     free(r);
 }
@@ -160,7 +160,7 @@ static road_t *roads_open(const char *file)
         r->layer[i].x0 = v[0]; r->layer[i].y0 = v[1]; r->layer[i].w = v[2]; r->layer[i].h = v[3];
         r->layer[i].cw = v[4]; r->layer[i].ch = v[5]; r->layer[i].index = v[6];
         n = v[2] * v[3];
-        if (!n || n > 4000000 || !v[4] || !v[5] || !(r->layer[i].table = malloc(n * 8)) ||
+        if (!n || n > 4000000 || !v[4] || !v[5] || !(r->layer[i].table = malloc(n * 8)) || !(r->layer[i].slot = calloc(n, 2)) ||
             fseek(r->f, (long) v[6], SEEK_SET) || fread(r->layer[i].table, 8, n, r->f) != n) goto bad;
     }
     return r;
@@ -187,9 +187,10 @@ static const tile_t *tile_get_road(road_t *r, int layer, int64_t cell)
     off = r->layer[layer].table[cell * 2];
     len = r->layer[layer].table[cell * 2 + 1];
     if (!off || len < 16 || len > 32u << 20) return NULL;
-    for (int i = 0; i < CACHE_SLOTS; i++) {
-        tile_t *c = &r->tile[i];
-        if (c->used && c->layer == layer && c->cell == (uint32_t) cell) { c->stamp = ++r->stamp; return c; }
+    if (r->layer[layer].slot[cell]) {
+        tile_t *c = &r->tile[r->layer[layer].slot[cell] - 1];
+        c->stamp = ++r->stamp;
+        return c;
     }
     for (;;) {                          /* make room: the longest unused go first */
         old = NULL;
@@ -202,13 +203,18 @@ static const tile_t *tile_get_road(road_t *r, int layer, int64_t cell)
         if (old && (!t || r->bytes + len > CACHE_BYTES)) {
             r->bytes -= old->size;
             free(old->data);
+            r->layer[old->layer].slot[old->cell] = 0;
             memset(old, 0, sizeof *old);
             continue;
         }
         break;
     }
     t->data = malloc(len);
-    if (!t->data || fseek(r->f, (long) off, SEEK_SET) || fread(t->data, 1, len, r->f) != len) goto bad;
+    {
+        unsigned before = NOW();
+        if (!t->data || fseek(r->f, (long) off, SEEK_SET) || fread(t->data, 1, len, r->f) != len) goto bad;
+        r->read_ms += NOW() - before;
+    }
     memcpy(h, t->data, sizeof h);
     t->nnodes = h[0]; t->nrec = h[1]; t->nshape = h[2]; t->nstr = h[3];
     if (16 + 16.0 * t->nnodes + 4 + 36.0 * t->nrec + 8.0 * t->nshape + t->nstr != (double) len) goto bad;
@@ -221,6 +227,7 @@ static const tile_t *tile_get_road(road_t *r, int layer, int64_t cell)
     t->used = 1; t->layer = layer; t->cell = (uint32_t) cell; t->size = len; t->stamp = ++r->stamp;
     r->bytes += len;
     r->loads++;
+    r->layer[layer].slot[cell] = (uint16_t) (t - r->tile + 1);
     return t;
 bad:
     free(t->data);
@@ -271,7 +278,10 @@ static int snap(road_t *r, pt_t p, double heading, spot_t *s)
     double best = 1e30, coslat = cos(p.lat * PI / 180e6);
     graph_t scale;
     int64_t done[9];
+    int32_t reach_lat, reach_lon;                   /* nothing farther off than this can beat the best */
     scale.coslat = coslat;
+    reach_lat = (int32_t) (SNAP_MAX_M / 0.11132) + 1;
+    reach_lon = (int32_t) (reach_lat / coslat) + 1;
     for (int k = 0; k < 9; k++) {
         int dy = k / 3 - 1, dx = k % 3 - 1;
         int64_t cell = cell_at(r, 0, p.lat + dy * (int32_t) r->layer[0].ch / 8, p.lon + dx * (int32_t) r->layer[0].cw / 8);
@@ -284,8 +294,19 @@ static int snap(road_t *r, pt_t p, double heading, spot_t *s)
             for (uint32_t i = t->first[v]; i < t->first[v + 1]; i++) {
                 const rec_t *e = &t->rec[i];
                 pt_t a = t->node[v];
+                /* a two-way road is stored from both ends: once is enough */
+                if ((e->flags & TWOWAY) && (e->flags & REVERSED)) {
+                    int64_t other = cell_at(r, 0, e->tlat, e->tlon);
+                    int held = 0;
+                    for (int i2 = 0; i2 <= k; i2++) if (done[i2] == other) held = 1;
+                    if (held) continue;
+                }
                 for (int k2 = 0; k2 <= e->nshape; k2++) {
                     pt_t b = rec_point(t, e, t->node[v], k2 + 1), from = a;
+                    if ((a.lat - p.lat > reach_lat && b.lat - p.lat > reach_lat) ||
+                        (p.lat - a.lat > reach_lat && p.lat - b.lat > reach_lat) ||
+                        (a.lon - p.lon > reach_lon && b.lon - p.lon > reach_lon) ||
+                        (p.lon - a.lon > reach_lon && p.lon - b.lon > reach_lon)) { a = b; continue; }
                     double ax = (a.lon - p.lon) * coslat, ay = a.lat - p.lat, bx = (b.lon - p.lon) * coslat, by = b.lat - p.lat;
                     double ex = bx - ax, ey = by - ay, l2 = ex * ex + ey * ey, u = 0, off, score;
                     a = b;
@@ -302,6 +323,8 @@ static int snap(road_t *r, pt_t p, double heading, spot_t *s)
                     }
                     if (score < best) {
                         best = score;
+                        reach_lat = (int32_t) (best / 0.11132) + 1;
+                        reach_lon = (int32_t) (reach_lat / coslat) + 1;
                         s->cell = cell; s->rec = i; s->from = t->id[v]; s->to = e->to; s->len_dm = e->len_dm;
                         s->from_at = t->node[v]; s->to_at.lat = e->tlat; s->to_at.lon = e->tlon;
                         s->two = e->flags & TWOWAY;
@@ -941,8 +964,8 @@ char *offroute_json(const char *file, double flat, double flon, double heading, 
         }
         t3 = NOW();
         if (!(json = answer(g, &sa, &sb, m.path, (int) m.npath))) snprintf(err, errlen, "out of memory");
-        else snprintf(err, errlen, "snap %u, search %u (%u places), follow %u, write %u ms, %u squares read",
-                      t1 - t0, t2 - t1, st.n, t3 - t2, NOW() - t3, r->loads);
+        else snprintf(err, errlen, "snap %u, search %u (%u places), follow %u, write %u ms, %u squares read in %u ms",
+                      t1 - t0, t2 - t1, st.n, t3 - t2, NOW() - t3, r->loads, r->read_ms);
     }
 out:
     free(path);
